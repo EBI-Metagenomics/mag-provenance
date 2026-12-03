@@ -3,18 +3,91 @@
 `mag_source_duplicates.py` finds duplicate MAGs in ENA: genomes from the same source
 data, deposited by different studies, that gemsparcl assigns to the same cluster.
 
-The reads behind a MAG stay public in ENA, so another group can download the same reads,
-assemble and bin them again, and deposit the genomes under its own study. ENA then holds
-several genomes of the same organism from the same sample, and counting each copy
+The reads behind a MAG may stay public in ENA, so another group could download the same
+reads, assemble and bin them again, and deposit the genomes under its own study. ENA then
+holds several genomes of the same organism from the same sample. The assemblies may be
+identical, or may differ because they were assembled independently. Counting each copy
 separately overstates how many different genomes were recovered.
 
 ---
 
-## Quick start
+## Requirements
 
-You need Python 3.7 or newer (no extra packages). Phase 1 needs internet access to the
-[ENA Portal API](https://www.ebi.ac.uk/ena/portal/api/). Phase 2 needs a gemsparcl
-clusters file; the script doesn't run gemsparcl.
+- Python 3.7 or newer. The script uses only the standard library, so there is nothing
+  to install.
+- Phase 1: internet access to the
+  [ENA Portal API](https://www.ebi.ac.uk/ena/portal/api/).
+- Phase 2: a clusters file from [gemsparcl](https://johannahelene.github.io/gemsparcl/).
+  The script doesn't run gemsparcl.
+- Optional, for `--fasta-dir`: the genomes' FASTA files, already downloaded.
+
+What each file must look like, and how to get it, is in [Input files](#input-files).
+
+---
+
+## Options
+
+The output of `python3 mag_source_duplicates.py --help`:
+
+```
+usage: mag_source_duplicates.py [-h] [--accessions FILE] [--gemsparcl-clusters FILE]
+                                [--outdir DIR] [--fasta-dir DIR] [--cache-dir DIR]
+                                [--no-expand]
+
+Find MAGs in ENA that were deposited more than once. Two genomes are duplicates when
+they come from the same source sample(s), are the same organism (same gemsparcl
+cluster) and were deposited by different studies.
+
+phases (give one option to run one phase, or both to run both in one go):
+  1. --accessions          look each genome up in ENA, compare their sequences (with
+                           --fasta-dir), follow each sample's derived_from links
+                           back to the source sample(s), then find every genome built
+                           from those samples (reverse lookup)
+  2. --gemsparcl-clusters  read the gemsparcl clusters file and report the duplicates
+
+optional arguments:
+  -h, --help                 show this help message and exit
+  --accessions FILE          run phase 1 on this file of genome accessions (GCA_, ERZ or
+                             WGS set), one per line
+  --gemsparcl-clusters FILE  run phase 2 with this gemsparcl clusters file
+                             (*_clusters.csv, columns genome_id and cluster)
+  --outdir DIR               folder for the output files; phase 2 reads mags.tsv from here
+                             (default: results)
+  --fasta-dir DIR            phase 1: compare the input genomes' FASTA files in this
+                             folder (named by accession, e.g. GCA_937896655.1.fna.gz); of
+                             genomes with identical sequences, only one is compared
+                             further
+  --cache-dir DIR            keep ENA answers in this folder, so a rerun reuses them
+                             instead of asking ENA again
+  --no-expand                skip the reverse lookup (finding other genomes from the same
+                             source samples); only the input genomes are compared (finds
+                             far fewer duplicates)
+
+examples:
+  # phase 1, then phase 2
+  python3 mag_source_duplicates.py --accessions accessions.txt --outdir results/
+  python3 mag_source_duplicates.py --gemsparcl-clusters gemsparcl_out/run_clusters.csv \
+      --outdir results/
+
+  # both phases in one go
+  python3 mag_source_duplicates.py --accessions accessions.txt \
+      --gemsparcl-clusters gemsparcl_out/run_clusters.csv --outdir results/
+
+output files, in --outdir:
+  mags.tsv                       one row per genome: source samples, study,
+                                 source_sample_status, duplicate_status, sequence_check
+  identical_sequences.tsv        with --fasta-dir: one row per set of input genomes
+                                 with identical sequences
+  organism_check_candidates.tsv  genomes with no gemsparcl cluster, with a FASTA link;
+                                 after phase 2 they can be run through gemsparcl query
+  duplicates.tsv                 phase 2: one row per duplicate group
+  mag_source_duplicates.log      what was printed on screen, plus the details of
+                                 each step, for every run
+```
+
+---
+
+## Quick start
 
 ```bash
 # phase 1: look the genomes up in ENA; with --fasta-dir (optional), also find genomes
@@ -37,27 +110,27 @@ The main result is `results/duplicates.tsv`, one row per group of duplicates.
 
 ## What counts as a duplicate
 
-Genomes are duplicates when all three of these hold:
+Genomes are duplicates when all three of these conditions hold:
 
-| | | How the script knows |
+| Check | Condition | How the script knows |
 |---|---|---|
-| 1 | They come from the same source data | they trace back to the same source samples in ENA |
-| 2 | Different studies deposited them | they have different study accessions |
-| 3 | They are the same organism | gemsparcl assigned them to the same cluster |
+| 1 | Genomes come from the same source data | genomes trace back to the same source samples in ENA |
+| 2 | Genomes were deposited by different studies | genomes have different study accessions |
+| 3 | Genomes are the same organism | gemsparcl assigned genomes to the same cluster |
 
 The **source sample** is the sample that holds the sequencing runs a MAG was built from.
 A co-assembled MAG is built from several samples, so it has several source samples. Two
 genomes count as built from the same source data only when they have exactly the same
 set of source samples.
 
-The script compares samples, not runs: two genomes from SAMEA2620995 count as built from
-the same source data even if they used different runs of it (ERR598947, ERR599131 or
-ERR10235166). The `declared_runs_match` column of `duplicates.tsv` shows whether the
-genomes in a duplicate group list the same runs in ENA.
+The script compares samples, not runs. For example, two genomes from SAMEA2620995 count
+as built from the same source data even if the genomes used different runs of
+SAMEA2620995 (ERR598947, ERR599131 or ERR10235166). The `declared_runs_match` column of
+`duplicates.tsv` shows whether the genomes in a duplicate group list the same runs in ENA.
 
 Genomes deposited by the same study are not counted as duplicates. The exception is
-genomes with the same sequence: with `--fasta-dir`, one copy is kept and the others get
-`duplicate_sequence`, whatever their study (see `sequence_check` in
+genomes with the same sequence: with `--fasta-dir`, one copy is kept and the other copies
+get `duplicate_sequence`, whichever study deposited each copy (see `sequence_check` in
 [docs/output.md](docs/output.md)).
 
 ---
@@ -91,7 +164,7 @@ SAMEA2620995, a sample with runs. So the source sample of GCA_937896655 is SAMEA
 Genomes with exactly the same source samples form a **source group**.
 
 **Step 2, continued: the reverse lookup.** Genomes that other studies built from the same
-source samples are usually not in your list. So the script searches ENA for every sample
+source samples are usually not in the input list. So the script searches ENA for every sample
 whose `derived_from` names a source sample, by any of its accessions: SAMEA2620995, its
 older accession ERS490230, or one of its runs. A sample found this way that has no MAG,
 such as a bin, is searched from in the same way, up to 10 steps. Every genome found is
@@ -112,22 +185,13 @@ download link, so you can run them through `gemsparcl query`.
 
 ---
 
-## Options
-
-| Option | |
-|---|---|
-| `--accessions FILE` | run phase 1 on this list of genome accessions |
-| `--fasta-dir DIR` | phase 1: compare the input MAGs' sequences, using the FASTA files in this folder (see below) |
-| `--gemsparcl-clusters FILE` | run phase 2 with this gemsparcl clusters file (columns `genome_id` and `cluster`) |
-| `--outdir DIR` | folder for the output files; phase 2 reads `mags.tsv` from here (default: `results`) |
-| `--cache-dir DIR` | save the metadata ENA returns for each search in this folder, so a rerun or an interrupted run reuses it instead of searching ENA again |
-| `--no-expand` | skip the reverse lookup: only the genomes in your list are compared, so far fewer duplicates are found |
-
----
-
 ## Input files
 
 ### The accessions file (for `--accessions`)
+
+The genomes you want to check, for example the new genomes of a catalogue release. The
+script also finds, by reverse lookup, the genomes in ENA that come from the same source
+samples, so they don't need to be in the list.
 
 A text file with one accession per line. A version is optional: the script always uses
 the genome's current version in ENA. Blank lines, `#` comments and extra columns (after a
@@ -147,8 +211,8 @@ only its first column, the accession, is read.
 
 ### The FASTA folder (for `--fasta-dir`)
 
-A folder with one FASTA file per genome, plain or gzipped, named by the genome's
-accession:
+Only needed to find genomes with the same sequence. A folder with one FASTA file per
+genome, either plain or gzipped (`.gz`), named by the genome's accession:
 
 ```
 fasta/
@@ -171,7 +235,21 @@ A WGS set input is matched by its GCA. Other files in the folder are ignored. Th
 checksum doesn't depend on FASTA headers, contig order, line length or upper and lower
 case.
 
+To download a GCA's FASTA file from ENA, gzipped:
+
+```bash
+curl -s -L -o fasta/GCA_937896655.1.fasta.gz \
+    "https://www.ebi.ac.uk/ena/browser/api/fasta/GCA_937896655.1?download=true&gzip=true"
+```
+
+ENA's FASTA download doesn't work for ERZ analyses; their files are at the address in
+the analysis's `generated_ftp` field (or `submitted_ftp` when that is empty).
+
 ### The gemsparcl clusters file (for `--gemsparcl-clusters`)
+
+The `<prefix>_clusters.csv` file written by `gemsparcl cluster`, described in
+gemsparcl's [Output Files](https://johannahelene.github.io/gemsparcl/guides/outputs.html)
+page.
 
 A comma-separated file with a header row. Phase 2 reads two columns, `genome_id` (the
 genome accession, with its version) and `cluster`; any other columns are ignored. For
@@ -191,54 +269,16 @@ in the file gets no cluster. Phase 2 also reads `mags.tsv` from `--outdir`, writ
 
 ## Output files
 
-All files are written to `--outdir`.
+All files are written to `--outdir`. Every column and status value is described in
+[docs/output.md](docs/output.md).
 
 | File | Written by | |
 |---|---|---|
 | **`duplicates.tsv`** | phase 2 | one row per group of duplicates |
-| `mags.tsv` | phase 1, updated by phase 2 | one row per genome: every accession in your list (an exact repeat of a line is skipped), and every genome found by the reverse lookup |
+| `mags.tsv` | phase 1, updated by phase 2 | one row per genome: every accession in the input list (an exact repeat of a line is skipped), and every genome found by the reverse lookup |
 | `identical_sequences.tsv` | phase 1, with `--fasta-dir` | one row per set of input genomes with the same sequence |
 | `organism_check_candidates.tsv` | phase 2 | genomes to run through `gemsparcl query` |
 | `mag_source_duplicates.log` | both | what was printed on screen, plus step-by-step details; each run is added to the end |
-
-### `duplicates.tsv`
-
-| Column | |
-|---|---|
-| `duplicate_id` | an id for the duplicate group (the genomes in this row); the same genomes get the same id in every run |
-| `source_group_id` | the source group the genomes share |
-| `gemsparcl_cluster` | the cluster the genomes share |
-| `n_genomes`, `n_studies` | how many genomes and studies are in the group |
-| `declared_runs_match` | whether the runs the genomes list in ENA are the same (below); for information only |
-| `genomes`, `studies`, `center_names` | the genomes, their studies and the centers that submitted them |
-
-`declared_runs_match` is `same` when every genome lists runs and the lists are the same,
-`different` when they all list runs but not the same ones, and `unknown` when at least
-one genome lists none. It doesn't decide anything, because different runs of the same
-source sample count as the same source data.
-
-### `mags.tsv`
-
-One row per genome, with its ENA metadata, source samples, source group, gemsparcl
-cluster and three status columns: `source_sample_status` (could it be traced?),
-`duplicate_status` (what the comparison found) and `sequence_check` (the sequence
-comparison). Every column and status value is described in
-[docs/output.md](docs/output.md).
-
-### `identical_sequences.tsv`
-
-| Column | |
-|---|---|
-| `sequence_md5` | the checksum the genomes share |
-| `kept_genome` | the copy kept for the comparisons |
-| `n_genomes`, `genomes` | how many genomes have this sequence, and which, kept copy first |
-| `studies` | their studies |
-
-### `organism_check_candidates.tsv`
-
-Genomes in source groups used by 2 or more studies that have no gemsparcl cluster, so you
-can assign them to the existing clusters with `gemsparcl query` after phase 2. Columns:
-`source_group_id`, `genome_accession` and `fasta_url` (a download link).
 
 ---
 
@@ -248,11 +288,11 @@ Each phase prints a summary, which is also saved in `mag_source_duplicates.log`.
 gives the `sequence_check` counts (step 1), the `source_sample_status` counts and the
 reverse lookup (step 2), then the `duplicate_status` counts. Phase 2 gives the
 `duplicate_status` counts of the genomes it compared. The `duplicate_status` tables count
-the genomes in your list and the genomes found by the reverse lookup in separate columns.
+the genomes in the input list and the genomes found by the reverse lookup in separate columns.
 For example, the phase 2 counts of a run on 1,000 genomes:
 
 ```
-  duplicate_status                       in your list   reverse lookup
+  duplicate_status                         input list   reverse lookup
     duplicate                                      63            2,057
     not_duplicate                                   0                1
     other_study_no_cluster                        101            2,041
@@ -290,6 +330,12 @@ left out.
   has no record of, or is a value such as "missing". Its full set of source samples is therefore
   unknown, so it can't be compared. The source samples that were found are still used in
   the reverse lookup.
+- **Suppressed records are treated as not found.** ENA's search returns only public
+  records. A suppressed genome in the input list gets `accession_not_found`, a suppressed
+  MAG sample gives `mag_sample_not_found`, and a suppressed source sample gives
+  `source_not_found` (or `partly_traced` if other links found source samples). For
+  example, ERS950426 is suppressed, and samples such as SAMEA120143188 name it in
+  `derived_from`. The reverse lookup doesn't find suppressed genomes.
 - **A MAG that has both an ERZ analysis and a GCA** under the same sample, such as
   ERZ21930820 and GCA_963687975, is reported once by the reverse lookup, as the GCA.
 - **Accessions without a version in the clusters file.** Phase 2 matches each genome
