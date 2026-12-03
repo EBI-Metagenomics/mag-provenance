@@ -1,13 +1,23 @@
 # mag-provenance
 
-`mag_source_duplicates.py` finds duplicate MAGs in ENA: genomes from the same source
-data, deposited by different studies, that gemsparcl assigns to the same cluster.
+Finds MAGs in ENA that were built more than once from the same sequencing data.
 
-The reads behind a MAG may stay public in ENA, so another group could download the same
-reads, assemble and bin them again, and deposit the genomes under its own study. ENA then
-holds several genomes of the same organism from the same sample. The assemblies may be
-identical, or may differ because they were assembled independently. Counting each copy
-separately overstates how many different genomes were recovered.
+**The problem.** Reads in ENA are public, so another study can download the reads behind
+a MAG, assemble and bin them again, and deposit the new genomes under its own study. ENA
+then holds two or more genomes of the same organism, built from the same data. The copies
+can be identical, or slightly different because each study assembled the reads its own
+way.
+
+**What the tool does.** Given a list of genome accessions, `mag_source_duplicates.py`:
+1. traces each genome back through ENA to the samples its reads came from (its source
+   samples), and finds genomes from other studies built from the same samples;
+2. reads the clusters made by [gemsparcl](https://github.com/johannahelene/gemsparcl),
+   a tool that groups genomes into species-level clusters, to check whether those
+   genomes are the same organism.
+
+Genomes with the same source samples, deposited by different studies, in the same
+gemsparcl cluster are reported as duplicates. With `--fasta-dir`, the tool also finds
+input genomes that have exactly the same sequence.
 
 ---
 
