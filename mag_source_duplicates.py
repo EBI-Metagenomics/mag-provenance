@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Find MAGs in ENA that are the same organism, built from the same source sample, and
-deposited more than once.
+Find duplicate MAGs in ENA: genomes from the same source data, deposited by different
+studies, that gemsparcl assigns to the same cluster.
 
-Public reads can be assembled and binned again by another study, and the genomes
-deposited under that study. Two genomes are duplicates when all three of these
-hold:
+The reads behind a MAG may stay public in ENA, so another study could assemble and
+bin them again, and deposit the genomes under its own study. Two genomes are
+duplicates when all three of these conditions hold:
 
-    1. they trace back to the same source sample(s)   (ENA metadata)
-    2. they were deposited under different studies    (ENA metadata)
-    3. they are the same organism                     (same gemsparcl cluster)
+    1. genomes come from the same source data       (the same source samples in ENA)
+    2. genomes were deposited by different studies  (their study accessions in ENA)
+    3. genomes are the same organism                (the same gemsparcl cluster)
 
 A source sample is the sample that holds the sequencing runs a MAG was built from.
 
@@ -68,7 +68,7 @@ TYPE_WGS = "WGS"
 TYPE_INVALID = "invalid"
 
 # A WGS set is a 4- or 6-letter prefix, a 2-digit version, then zeros. ENA rejects the
-# short form (CALBOS01), so we pad it.
+# short form (CALBOS01), so the script pads it.
 # GCF_ (RefSeq) is not accepted: ENA does not hold RefSeq, and one GCF_ in a batch makes
 # ENA reject the whole batch.
 RE_GCA_ACCESSION = re.compile(r"^GCA_[0-9]{9}$")
@@ -129,15 +129,16 @@ def classify_accession(raw: str) -> Accession:
 #
 # Submitters fill this in by hand, so the accessions come in four types:
 #
-#   SAMEA2622837            a BioSample, the usual case
-#   ERS492926               the same sample under its older ENA accession. A search for one
-#                           form does not find records that used the other, so we
-#                           search with both.
-#   ERR982800               a sequencing run instead of a sample. We look up which
-#                           sample the run belongs to.
+#   SAMEA2622837            a BioSample accession
+#   ERS492926               the same sample's ERS accession (SRS... or DRS... for
+#                           samples from NCBI or DDBJ). Every sample has both, and a
+#                           search for one does not find records that used the other,
+#                           so the script searches with both.
+#   ERR982800               a sequencing run instead of a sample. The script looks up
+#                           which sample the run belongs to.
 #   ERS9142775-ERS9142786   a range: all 12 samples from ERS9142775 to ERS9142786.
 #                           ENA's form for MAG samples (checklist ERC000047) allows
-#                           ranges of samples or of runs. We trace each one. A range
+#                           ranges of samples or of runs. Each one is traced. A range
 #                           longer than MAX_RANGE_SIZE is kept as written, as one
 #                           source sample.
 #
@@ -248,7 +249,7 @@ def parse_related_field(value: Optional[str]) -> List[ParentValue]:
 
 
 # ---------------------------------------------------------------------------
-# Talking to ENA (phase 1)
+# Searching ENA (phase 1)
 # ---------------------------------------------------------------------------
 #
 # Every search is a POST to ENA_SEARCH_URL. A GET with hundreds of accessions makes the
@@ -306,7 +307,7 @@ def split_accessions_by_form(accessions: Iterable[str]) -> List[List[str]]:
     """Split accessions into the groups ENA accepts together in one request:
 
         SAMEA2622837, SAMN39623922    BioSample accessions
-        ERS492926, SRS20266877        older sample accessions
+        ERS492926, SRS20266877        ERS accessions
         everything else               e.g. GCA_937896655, ERR982800
 
     A request with both SAMEA2622837 and ERS492926 in it gets HTTP 400.
@@ -426,8 +427,8 @@ class EnaClient:
 
         Give one of:
           query       a search expression, e.g. 'sample_accession="SAMEA2622837"'
-          accessions  a list of accessions to fetch. Duplicates are removed, BioSamples
-                      (SAM...) and older sample accessions (ERS...) go in separate
+          accessions  a list of accessions to fetch. Duplicates are removed, BioSample
+                      accessions (SAM...) and ERS accessions (ERS...) go in separate
                       requests, and each request holds up to 500 accessions.
         """
         base = {
@@ -460,19 +461,20 @@ class EnaClient:
 #   traced                every derived_from link led to a source sample
 #   partly_traced         some links led to source samples, but at least one did not, so
 #                         the genome gets no source group
-#   mag_sample_not_found  ENA lists no sample for the genome, or has no record of that
-#                         sample (e.g. reference genomes such as GCA_000001405, or NCBI
-#                         samples not yet in ENA, such as SAMN30429671)
+#   mag_sample_not_found  the genome's ENA record names no sample (e.g. the reference
+#                         genome GCA_000001405), or names one that ENA's search doesn't
+#                         find (e.g. the NCBI sample SAMN30429671)
 #   no_derived_from       the MAG sample's derived_from is empty or holds no accession
 #                         (e.g. "missing")
 #   source_not_found      derived_from names an accession, but no sample with runs was
-#                         found behind it: ENA has no record of it (e.g. ERS950426), or
-#                         it is a sample with no runs and nothing further back (e.g.
-#                         SRS1615213)
+#                         found behind it: ENA's search doesn't find that accession (e.g.
+#                         the suppressed sample ERS950426), or it is a sample with no
+#                         runs and nothing further back (e.g. SRS1615213)
 #   trace_too_long        no sample with runs within MAX_TRACE_STEPS (10) steps
 #   not_a_mag             ENA's assembly_type is in NON_MAG_ASSEMBLY_TYPES
 #   repeated_input        the same genome as an earlier input line
-#   accession_not_found   a GCA, ERZ or WGS accession ENA has no record of
+#   accession_not_found   a GCA, ERZ or WGS accession that ENA's search doesn't find,
+#                         because it doesn't exist or isn't public (e.g. suppressed)
 #   invalid_accession     not a GCA, ERZ or WGS accession, e.g. GCF_000001405
 STATUS_TRACED = "traced"
 STATUS_PARTLY_TRACED = "partly_traced"
@@ -527,7 +529,7 @@ class GenomeRecord:
     """One genome, as one row of mags.tsv. The field names are the column names.
 
     Read from ENA: the study, center, software, quality scores, taxonomy and fasta_ftp.
-    Worked out by this script: sequence_check, sequence_md5, source_sample_status,
+    Added by the script: sequence_check, sequence_md5, source_sample_status,
     source_samples, source_group_id, duplicate_status and gemsparcl_cluster (set in
     phase 2).
 
@@ -646,7 +648,8 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
 
     Returns {input line: GenomeRecord}, one per line. A line that can't be looked up
     still gets a record, with source_sample_status saying why (invalid_accession,
-    accession_not_found, repeated_input), so every input line appears in mags.tsv.
+    accession_not_found, repeated_input), so every input accession appears in mags.tsv
+    (an exact repeat of a line is skipped when the file is read).
     """
     records = {}
     wanted = []
@@ -686,7 +689,8 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
                 if a.accession_type == TYPE_WGS and a.query in found
                 and found[a.query].assembly_accession.strip()}
     if wgs_gcas:
-        upgraded = _fetch_genomes(client, TYPE_GCA, accessions=sorted(set(wgs_gcas.values())))
+        upgraded = _fetch_genomes(client, TYPE_GCA,
+                                  accessions=sorted(set(wgs_gcas.values())))
         for query, gca in wgs_gcas.items():
             if gca in upgraded:
                 found[query] = upgraded[gca]
@@ -725,8 +729,8 @@ def _label_non_mags(records: Iterable[GenomeRecord]) -> None:
 # ---------------------------------------------------------------------------
 #
 # Genomes with the same sequence are compared only once: one copy is kept for the source
-# groups and gemsparcl, and the others get duplicate_status duplicate_sequence. Every
-# copy is still traced, so its provenance is recorded.
+# groups and gemsparcl, and the other copies get duplicate_status duplicate_sequence.
+# Every copy is still traced, so its provenance is recorded.
 #
 # A genome's checksum is the MD5 of the sorted MD5s of its sequences (uppercased, without
 # whitespace), so headers, contig order, line length and case don't change it.
@@ -735,7 +739,7 @@ def _label_non_mags(records: Iterable[GenomeRecord]) -> None:
 # invalid, not found, not_a_mag or repeated input, or a genome found by reverse lookup):
 #   unique          no other checked genome has the same sequence
 #   duplicate_kept  the copy kept for the comparisons (see identical_sequences.tsv)
-#   duplicate       another copy; not compared again
+#   duplicate       another copy in the set; it gets duplicate_status duplicate_sequence
 #   no_fasta_file   no usable FASTA file: missing, another version, empty or unreadable
 # The sequence_md5 column holds each checked genome's checksum, for matching in later
 # runs.
@@ -847,9 +851,11 @@ def find_identical_sequences(records: List[GenomeRecord], fasta_dir: str) -> Ide
 
 
 def _kept_first(record: GenomeRecord) -> Tuple[bool, bool, bool, str]:
-    """The order in which copies are chosen as the kept one: a traced copy first (only
-    traced genomes get a source group), then a copy from EMG, then a GCA before an ERZ
-    (the GCA is the INSDC accession, with a version), then the lowest accession."""
+    """The order in which the kept copy is chosen: a traced copy first (only traced
+    genomes get a source group), then a copy from EMG, then a GCA before an ERZ (a GCA is
+    shared with NCBI and DDBJ, and has a version), then the lowest accession
+    (GCA_937896655 before GCA_945214255: a fixed rule, so the same copy is kept in every
+    run)."""
     return (record.source_sample_status != STATUS_TRACED,
             record.center_name != EBI_CENTER_NAME,
             not record.genome_accession.startswith("GCA_"),
@@ -858,7 +864,7 @@ def _kept_first(record: GenomeRecord) -> Tuple[bool, bool, bool, str]:
 
 def choose_kept_copies(sets: IdenticalSets) -> None:
     """After tracing, keep one copy of each set of identical genomes (see _kept_first) and
-    mark the others duplicate. Each set is sorted with the kept copy first."""
+    mark the other copies duplicate. Each set is sorted with the kept copy first."""
     for same in sets.values():
         same.sort(key=_kept_first)
         same[0].sequence_check = SEQ_DUPLICATE_KEPT
@@ -931,22 +937,25 @@ class TraceResult:
 
 
 def _both_forms(row: Row) -> List[str]:
-    """The two accessions ENA gives for one sample: BioSample, and INSDC secondary."""
+    """The two accessions ENA gives for one sample: its BioSample accession and its ERS
+    accession."""
     return [row.get("sample_accession", "").strip(),
             row.get("secondary_sample_accession", "").strip()]
 
 
 def _canonical_sample(row: Row, fallback: str = "") -> str:
-    """Return the one accession we use for this sample, so the same sample is always
-    written the same way: its BioSample (SAMEA2622837) if ENA gives one, otherwise its
-    older accession (ERS492926), otherwise fallback (the value as written in derived_from).
+    """Return the one accession the script uses for this sample, so the same sample is
+    always written the same way: its BioSample accession (SAMEA2622837) if ENA gives one,
+    otherwise its ERS accession (ERS492926), otherwise fallback (the value as written in
+    derived_from).
     """
     biosample, secondary = _both_forms(row)
     return biosample or secondary or fallback
 
 
 def _index_samples_by_either_form(rows: List[Row]) -> Dict[str, Row]:
-    """Index sample rows under both of their accessions, so a lookup by either one hits."""
+    """Index sample rows under both of their accessions, so a lookup by either accession
+    finds the row."""
     index = {}
     for row in rows:
         for form in _both_forms(row):
@@ -985,7 +994,7 @@ class _Trace:
         # The MAG had a sample or run to look up. If no source sample is found, this
         # gives source_not_found instead of no_derived_from.
         self.followed_link = False
-        # ENA has no record of the MAG sample itself.
+        # ENA's search doesn't find the MAG sample.
         self.mag_sample_missing = False
         # Ranges longer than MAX_RANGE_SIZE, kept as written instead of split into samples.
         self.unexpanded_ranges = set()
@@ -1096,8 +1105,9 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
                 if parent.parent_type == PARENT_RUN:
                     row = by_run.get(parent.raw)
                     if row is None or not _canonical_sample(row):
-                        # The link names a run ENA has no record of. A run has no
-                        # derived_from of its own, so this link can't be followed further.
+                        # The link names a run that ENA's search doesn't find. A
+                        # run has no derived_from of its own, so this link can't be
+                        # followed further.
                         trace.saw_missing_parent = True
                         continue
                     # Look up the run's sample in the next step. That also gives the
@@ -1118,7 +1128,8 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
 
         if not without_runs:
             continue
-        # Samples without runs: read their own derived_from links, to follow in the next step.
+        # Samples without runs: read their own derived_from links, to follow in the next
+        # step.
         parents = _index_samples_by_either_form(
             client.search("sample", SAMPLE_FIELDS, accessions=sorted(without_runs)))
         for token in sorted(without_runs):
@@ -1165,7 +1176,7 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
 # them is searched. For SAMEA2622837:
 #
 #   SAMEA2622837   its BioSample accession
-#   ERS492926      its older accession
+#   ERS492926      its ERS accession
 #   ERR599156      one of its runs
 #
 # A range in derived_from (e.g. ERS9142775-ERS9142786) is searched both as written and
@@ -1280,8 +1291,9 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
 #   single_study            all genomes in its source group are from one study, so it
 #                           isn't compared (e.g. several same-species bins from one
 #                           sample, deposited by one study)
-#   duplicate_sequence      it has the same sequence as another input genome (the one
-#                           with sequence_check duplicate_kept), which is compared instead
+#   duplicate_sequence      another input genome has the same sequence and was kept for
+#                           the comparisons (sequence_check duplicate_kept), so this copy
+#                           isn't compared
 #   no_source_group         its source_sample_status isn't traced, so it has no source
 #                           group and can't be compared
 # Set in phase 2, which replaces every to_compare with one of these. The other phase 1
@@ -1289,7 +1301,7 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
 #   duplicate               a genome from another study in its source group is in the
 #                           same gemsparcl cluster
 #   not_duplicate           every genome from another study in its source group is in
-#                           another cluster
+#                           another gemsparcl cluster
 #   other_study_no_cluster  no genome from another study is in its cluster, but at least
 #                           one of them isn't in the clusters file, so this genome could
 #                           still be a duplicate
@@ -1426,7 +1438,7 @@ def _write_tsv(path: str, columns: List[str], rows: Iterable[Sequence[str]]) -> 
 
 def write_mags_tsv(path: str, records: Iterable[GenomeRecord]) -> None:
     """Write one row per genome, including inputs that could not be traced (their
-    source_sample_status says why), so every input line appears in the output."""
+    source_sample_status says why), so every input accession appears in the output."""
     rows = []
     for record in sorted(records, key=lambda r: (r.source_group_id, r.genome_accession,
                                                  r.input_accession)):
@@ -1544,7 +1556,9 @@ ENA_FASTA_URL = "https://www.ebi.ac.uk/ena/browser/api/fasta/%s?download=true"
 
 def read_gemsparcl_clusters(path: str, genomes: Set[str]) -> Dict[str, str]:
     """Read a gemsparcl *_clusters.csv and return {genome accession: cluster}, only for
-    the given genomes (e.g. GCA_937896655.1), as the file can hold millions of rows."""
+    the given genomes (e.g. GCA_937896655.1), as the file can hold millions of rows. An
+    accession without a version (GCA_937896655) matches the genome's version in
+    mags.tsv, with a warning."""
     by_unversioned = {split_version(genome)[0]: genome for genome in genomes}
     assignments = {}
     matched_without_version = set()
@@ -1615,7 +1629,7 @@ CANDIDATE_COLUMNS = ["source_group_id", "genome_accession", "fasta_url"]
 # ---------------------------------------------------------------------------
 #
 # Genomes are duplicates when they have the same source samples (same source group), are
-# the same organism (same gemsparcl cluster) and come from 2 or more studies.
+# the same organism (same gemsparcl cluster) and were deposited by 2 or more studies.
 
 DUPLICATES_COLUMNS = [
     "duplicate_id", "source_group_id", "gemsparcl_cluster", "n_genomes", "n_studies",
@@ -1625,7 +1639,7 @@ DUPLICATES_COLUMNS = [
 
 @dataclass
 class DuplicateGroup:
-    """All genomes of one organism from one source group, deposited by 2+ studies."""
+    """All genomes of one organism from one source group, deposited by 2 or more studies."""
 
     duplicate_id: str
     source_group_id: str
@@ -1674,8 +1688,8 @@ def _organism_verdict(record: GenomeRecord, members: List[GenomeRecord]) -> str:
 
 def assign_duplicates(records: List[GenomeRecord], studies_by_group_id: StudiesByGroup
                       ) -> List[DuplicateGroup]:
-    """Set duplicate_status for every genome in a multi-study group; return the
-    duplicate groups."""
+    """Set duplicate_status for every genome in a source group with 2 or more studies;
+    return the duplicate groups."""
     members_by_group = {}
     for record in records:
         if _multi_study(studies_by_group_id, record.source_group_id):

@@ -52,7 +52,7 @@ Added by the script:
 |---|---|
 | **`traced`** | every `derived_from` link led to a source sample |
 | `partly_traced` | some links led to source samples, but at least one didn't, so the genome gets no source group |
-| `mag_sample_not_found` | ENA lists no sample for the genome, or has no record of that sample (for example, reference genomes such as GCA_000001405, or NCBI samples not yet in ENA, such as SAMN30429671) |
+| `mag_sample_not_found` | the genome's ENA record names no sample (for example, the reference genome GCA_000001405), or names one that ENA's search doesn't find (for example, the NCBI sample SAMN30429671) |
 | `no_derived_from` | the genome's sample has an empty `derived_from`, or one with no accession (for example, "missing") |
 | `source_not_found` | `derived_from` names an accession, but no sample with runs was found behind it: ENA's search doesn't find that accession, because it doesn't exist or isn't public (for example, the suppressed sample ERS950426), or it is a sample with no runs and nothing further back (for example, SRS1615213) |
 | `trace_too_long` | no sample with runs within 10 steps |

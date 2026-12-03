@@ -166,7 +166,7 @@ Genomes with exactly the same source samples form a **source group**.
 **Step 2, continued: the reverse lookup.** Genomes that other studies built from the same
 source samples are usually not in the input list. So the script searches ENA for every sample
 whose `derived_from` names a source sample, by any of its accessions: SAMEA2620995, its
-older accession ERS490230, or one of its runs. A sample found this way that has no MAG,
+ERS accession ERS490230, or one of its runs. A sample found this way that has no MAG,
 such as a bin, is searched from in the same way, up to 10 steps. Every genome found is
 traced like the input genomes, and joins a source group only if it has exactly the same
 source samples. Genomes found that aren't MAGs, by their ENA assembly type, are listed as
@@ -323,11 +323,12 @@ left out.
   longer, so the genomes it finds are not hashed. Nor are `not_a_mag` inputs, as this version is
   for MAGs. An identical copy found by the reverse lookup is therefore compared in phase 2
   like any other genome, and can end up in the `gemsparcl query` list.
-- **A sample range** in `derived_from` (for example, ERS9142775-ERS9142786) is not
-  expanded. Only genomes that list exactly the same range share a source group.
+- **A range in `derived_from`** (for example, ERS9142775-ERS9142786) is expanded into its
+  samples or runs. A range of more than 1,000 accessions is kept as written, as one
+  source sample, with a warning.
 - **A partly traced genome gets no source group.** At least one of its `derived_from`
-  links didn't lead to a sample with runs: for example, the link names an accession ENA
-  has no record of, or is a value such as "missing". Its full set of source samples is therefore
+  links didn't lead to a sample with runs: for example, the link names an accession that
+  ENA's search doesn't find, or is a value such as "missing". Its full set of source samples is therefore
   unknown, so it can't be compared. The source samples that were found are still used in
   the reverse lookup.
 - **Suppressed records are treated as not found.** ENA's search returns only public
