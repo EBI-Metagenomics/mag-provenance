@@ -21,8 +21,9 @@ import urllib.error
 import urllib.parse
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import mag_source_duplicates as m  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "src"))
+from mag_provenance import checksums, cli, ena_portal_client, trace  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # A fake ENA
@@ -142,7 +143,8 @@ class FakeClient:
             # whole request), but find it with a query. A 4-letter set is 12 characters,
             # e.g. ABCD01000000.
             if any(len(a) == 12 for a in wanted):
-                raise m.EnaError("HTTP 400: accession(s) not valid for wgs_set")
+                raise ena_portal_client.EnaError(
+                    "HTTP 400: accession(s) not valid for wgs_set")
             named = {v for k, v in terms if k == "accession"}
             return [{"accession": acc, "assembly_accession": gca}
                     for acc, gca in WGS_SETS.items() if acc in wanted or acc in named]
@@ -169,9 +171,9 @@ def run_main(args, client=FakeClient):
     """Run the script with a fake ENA and return (exit code, screen output)."""
     screen = io.StringIO()
     code = 0
-    with mock.patch.object(m, "EnaClient", client), contextlib.redirect_stderr(screen):
+    with mock.patch.object(cli, "EnaClient", client), contextlib.redirect_stderr(screen):
         try:
-            m.main(args)
+            cli.main(args)
         except SystemExit as exc:
             code = exc.code
     return code, screen.getvalue()
@@ -243,7 +245,7 @@ class TestBothPhases(TempDirTest):
                 self.assertEqual(self.by_input[accession]["source_sample_status"], status)
 
     def test_source_group_members(self):
-        group = m.fingerprint(["SAMEA9000001"])
+        group = trace.fingerprint(["SAMEA9000001"])
         members = sorted(r["genome_accession"] for r in self.rows
                          if r["source_group_id"] == group)
         self.assertEqual(members, sorted([
@@ -320,38 +322,38 @@ class TestBothPhases(TempDirTest):
 class TestExpandRange(unittest.TestCase):
 
     def test_sample_range(self):
-        self.assertEqual(m.expand_range("ERS9142775-ERS9142777"),
+        self.assertEqual(trace.expand_range("ERS9142775-ERS9142777"),
                          ["ERS9142775", "ERS9142776", "ERS9142777"])
 
     def test_leading_zeros_are_kept(self):
-        self.assertEqual(m.expand_range("SAMD00202456-SAMD00202458"),
+        self.assertEqual(trace.expand_range("SAMD00202456-SAMD00202458"),
                          ["SAMD00202456", "SAMD00202457", "SAMD00202458"])
 
     def test_range_written_end_first(self):
-        self.assertEqual(m.expand_range("ERS9142777-ERS9142775"),
+        self.assertEqual(trace.expand_range("ERS9142777-ERS9142775"),
                          ["ERS9142775", "ERS9142776", "ERS9142777"])
 
     def test_long_range_is_not_expanded(self):
-        self.assertEqual(len(m.expand_range("ERS9000001-ERS9001000")), 1000)
-        self.assertEqual(m.expand_range("ERS9000001-ERS9001001"), [])
-        self.assertEqual(m.expand_range("ERS9000001-ERS9999999"), [])
+        self.assertEqual(len(trace.expand_range("ERS9000001-ERS9001000")), 1000)
+        self.assertEqual(trace.expand_range("ERS9000001-ERS9001001"), [])
+        self.assertEqual(trace.expand_range("ERS9000001-ERS9999999"), [])
 
     def test_types_of_range(self):
-        for value, parent_type in [("SAMEA11496486-SAMEA11496497", m.PARENT_RANGE),
-                                   ("ERR7625732-ERR7625754", m.PARENT_RANGE),
+        for value, parent_type in [("SAMEA11496486-SAMEA11496497", trace.PARENT_RANGE),
+                                   ("ERR7625732-ERR7625754", trace.PARENT_RANGE),
                                    # different prefixes: not a range
-                                   ("ERS9142775-SAMEA11496497", m.PARENT_UNPARSABLE)]:
+                                   ("ERS9142775-SAMEA11496497", trace.PARENT_UNPARSABLE)]:
             with self.subTest(value):
-                self.assertEqual(m.classify_parent(value), parent_type)
+                self.assertEqual(trace.classify_parent(value), parent_type)
 
     def test_only_real_prefixes_are_accessions(self):
         # ERS, SRS and DRS (ENA, NCBI, DDBJ) are real; RRS and RRR are not.
-        for value, parent_type in [("ERS492926", m.PARENT_SAMPLE),
-                                   ("SRR1614694", m.PARENT_RUN),
-                                   ("RRS492926", m.PARENT_UNPARSABLE),
-                                   ("RRR1614694", m.PARENT_UNPARSABLE)]:
+        for value, parent_type in [("ERS492926", trace.PARENT_SAMPLE),
+                                   ("SRR1614694", trace.PARENT_RUN),
+                                   ("RRS492926", trace.PARENT_UNPARSABLE),
+                                   ("RRR1614694", trace.PARENT_UNPARSABLE)]:
             with self.subTest(value):
-                self.assertEqual(m.classify_parent(value), parent_type)
+                self.assertEqual(trace.classify_parent(value), parent_type)
 
 
 # ---------------------------------------------------------------------------
@@ -385,7 +387,7 @@ class TestSecondRouteToASample(unittest.TestCase):
 
     def trace(self, mag_sample):
         with mock.patch.dict(SAMPLES, self.SAMPLES):
-            return m.trace_source_samples(FakeClient(), [mag_sample])[mag_sample]
+            return trace.trace_source_samples(FakeClient(), [mag_sample])[mag_sample]
 
     def test_second_route_is_not_a_dead_end(self):
         for mag_sample in ("SAMEA9500001", "SAMEA9500002", "SAMEA9500003"):
@@ -451,7 +453,7 @@ class TestRanges(TempDirTest):
         cls.by_genome = {r["genome_accession"]: r for r in rows}
 
     def test_range_list_and_run_range_share_a_source_group(self):
-        group = m.fingerprint(["SAMEA9400001", "SAMEA9400002"])
+        group = trace.fingerprint(["SAMEA9400001", "SAMEA9400002"])
         for genome in ("GCA_900000021.1", "GCA_900000022.1", "GCA_900000024.1"):
             with self.subTest(genome):
                 row = self.by_genome[genome]
@@ -598,16 +600,19 @@ class TestIdenticalSequences(TempDirTest):
         return self.by_input[accession][name]
 
     def test_checksum_ignores_headers_order_line_breaks_case_and_gzip(self):
-        self.assertEqual(m.sequence_checksum(self.f1), m.sequence_checksum(self.f2))
+        self.assertEqual(checksums.sequence_checksum(self.f1),
+                         checksums.sequence_checksum(self.f2))
 
     def test_checksum_differs_for_a_different_sequence(self):
-        self.assertNotEqual(m.sequence_checksum(self.f1), m.sequence_checksum(self.f12))
+        self.assertNotEqual(checksums.sequence_checksum(self.f1),
+                            checksums.sequence_checksum(self.f12))
 
     def test_file_names(self):
-        self.assertEqual(m._accession_of_file("GCA_900000001.1.fna.gz"),
+        self.assertEqual(checksums._accession_of_file("GCA_900000001.1.fna.gz"),
                          ("GCA_900000001", "1"))
-        self.assertEqual(m._accession_of_file("ERZ9000013.fasta"), ("ERZ9000013", ""))
-        self.assertIsNone(m._accession_of_file("notes.txt"))
+        self.assertEqual(checksums._accession_of_file("ERZ9000013.fasta"),
+                         ("ERZ9000013", ""))
+        self.assertIsNone(checksums._accession_of_file("notes.txt"))
 
     def test_sequence_check(self):
         self.assertEqual({a: self.column(a, "sequence_check") for a in self.by_input}, {
@@ -619,9 +624,9 @@ class TestIdenticalSequences(TempDirTest):
 
     def test_sequence_md5_for_every_checked_genome(self):
         self.assertEqual(self.column("GCA_900000001", "sequence_md5"),
-                         m.sequence_checksum(self.f1))
+                         checksums.sequence_checksum(self.f1))
         self.assertEqual(self.column("GCA_900000012", "sequence_md5"),
-                         m.sequence_checksum(self.f12))
+                         checksums.sequence_checksum(self.f12))
         self.assertEqual(self.column("GCA_900000004", "sequence_md5"), "")
         self.assertEqual(self.column("GCA_900000003", "sequence_md5"), "")
 
@@ -656,7 +661,7 @@ class TestIdenticalSequences(TempDirTest):
 
     def test_identical_sequences_tsv(self):
         self.assertEqual(read_tsv(os.path.join(self.out, "identical_sequences.tsv")), [{
-            "sequence_md5": m.sequence_checksum(self.f1),
+            "sequence_md5": checksums.sequence_checksum(self.f1),
             "kept_genome": "GCA_900000011.1", "n_genomes": "4",
             "genomes": "GCA_900000011.1,GCA_900000001.1,GCA_900000002.1,GCA_900000006.1",
             "studies": "PRJEB5,PRJEB1,PRJEB2,PRJEB4"}])
@@ -701,7 +706,7 @@ class _Answer:
 
 
 def http_error(code):
-    return urllib.error.HTTPError(m.ENA_SEARCH_URL, code, "error", {},
+    return urllib.error.HTTPError(ena_portal_client.ENA_SEARCH_URL, code, "error", {},
                                   io.BytesIO(b"ENA's message"))
 
 
@@ -730,9 +735,9 @@ class TestEnaRequests(unittest.TestCase):
         """Send one search through a scripted network. Returns the rows, and the network,
         which records what was sent."""
         network = ScriptedNetwork(outcomes)
-        client = client or m.EnaClient(retry_wait=0)
+        client = client or ena_portal_client.EnaClient(retry_wait=0)
         search = search or {"query": 'sample_accession="SAMEA2622837"'}
-        with mock.patch.object(m.urllib.request, "urlopen", network):
+        with mock.patch.object(ena_portal_client.urllib.request, "urlopen", network):
             rows = client.search("sample", ["sample_accession"], **search)
         return rows, network
 
@@ -744,14 +749,15 @@ class TestEnaRequests(unittest.TestCase):
     def test_wrong_request_is_not_retried(self):
         for code in (400, 404, 414):
             with self.subTest(code):
-                with self.assertRaisesRegex(m.EnaError, "ENA rejected the request"):
+                with self.assertRaisesRegex(ena_portal_client.EnaError,
+                                            "ENA rejected the request"):
                     self.ask([http_error(code), ROWS])
 
     def test_temporary_failure_is_retried(self):
         for outcome in (http_error(503), "ERROR occurred while searching",
                         OSError("timed out")):
             with self.subTest(repr(outcome)):
-                client = m.EnaClient(retry_wait=0)
+                client = ena_portal_client.EnaClient(retry_wait=0)
                 rows, network = self.ask([outcome, ROWS], client=client)
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(len(network.sent), 2)
@@ -759,18 +765,20 @@ class TestEnaRequests(unittest.TestCase):
 
     def test_failure_after_every_attempt_stops_the_run(self):
         # So a failure is never read as "ENA found nothing".
-        client = m.EnaClient(retry_wait=0)
+        client = ena_portal_client.EnaClient(retry_wait=0)
         for outcome in (http_error(503), "ERROR occurred", OSError("timed out")):
             with self.subTest(repr(outcome)):
                 network = ScriptedNetwork([outcome] * client.max_retries)
-                with mock.patch.object(m.urllib.request, "urlopen", network):
-                    with self.assertRaisesRegex(m.EnaError, "failed after 4 attempts"):
+                with mock.patch.object(ena_portal_client.urllib.request, "urlopen",
+                                       network):
+                    with self.assertRaisesRegex(ena_portal_client.EnaError,
+                                                "failed after 4 attempts"):
                         client.search("sample", ["sample_accession"], query="x")
                 self.assertEqual(len(network.sent), client.max_retries)
 
     def test_cache_answers_the_same_request_again(self):
         with tempfile.TemporaryDirectory() as cache:
-            client = m.EnaClient(cache_dir=cache, retry_wait=0)
+            client = ena_portal_client.EnaClient(cache_dir=cache, retry_wait=0)
             self.ask([ROWS], client=client)
             # The network has no answer left, so this one must come from the cache.
             rows, network = self.ask([], client=client)
@@ -780,8 +788,9 @@ class TestEnaRequests(unittest.TestCase):
 
     def test_failed_answer_is_not_cached(self):
         with tempfile.TemporaryDirectory() as cache:
-            client = m.EnaClient(cache_dir=cache, retry_wait=0, max_retries=1)
-            with self.assertRaises(m.EnaError):
+            client = ena_portal_client.EnaClient(cache_dir=cache, retry_wait=0,
+                                                 max_retries=1)
+            with self.assertRaises(ena_portal_client.EnaError):
                 self.ask(["ERROR occurred"], client=client)
             self.assertEqual(os.listdir(cache), [])
 
@@ -791,7 +800,7 @@ class TestEnaRequests(unittest.TestCase):
         self.assertEqual(sent, ["ERS811241", "SAMEA2622837"])
 
     def test_accessions_are_sent_in_batches(self):
-        client = m.EnaClient(retry_wait=0, batch_size=2)
+        client = ena_portal_client.EnaClient(retry_wait=0, batch_size=2)
         accessions = ["GCA_90000000%s" % i for i in range(1, 6)]
         _, network = self.ask(["", "", ""], client=client, accessions=accessions)
         self.assertEqual([s["includeAccessions"][0].count(",") + 1 for s in network.sent],
@@ -800,7 +809,7 @@ class TestEnaRequests(unittest.TestCase):
     def test_ena_failure_ends_the_run_with_an_error(self):
         class FailingClient(FakeClient):
             def search(self, *args, **kwargs):
-                raise m.EnaError("ENA request failed after 4 attempts")
+                raise ena_portal_client.EnaError("ENA request failed after 4 attempts")
 
         with tempfile.TemporaryDirectory() as out:
             accessions = os.path.join(out, "acc.txt")
