@@ -5,11 +5,11 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .common import LOG, _dedupe
 from .ena_portal_client import (EnaClient, RE_BIOSAMPLE, RE_RANGE, RE_RUN, RE_SECONDARY,
-                                Row)
+                                Row, or_queries)
 from .input_genomes import (GenomeRecord, STATUS_MAG_SAMPLE_NOT_FOUND, STATUS_NOT_A_MAG,
                             STATUS_NO_DERIVED_FROM, STATUS_PARTLY_TRACED,
                             STATUS_SOURCE_NOT_FOUND, STATUS_TRACED,
-                            STATUS_TRACE_TOO_LONG, StudiesByGroup, TYPE_ERZ, TYPE_GCA,
+                            STATUS_TRACE_TOO_LONG, TYPE_ERZ, TYPE_GCA,
                             _fetch_genomes, _label_non_mags)
 from .checksums import SEQ_DUPLICATE
 
@@ -134,8 +134,8 @@ def parse_related_field(value: Optional[str]) -> List[ParentValue]:
 # Tracing each MAG sample back to its source samples (phase 1)
 # ---------------------------------------------------------------------------
 #
-# A MAG has its own sample record in ENA, but the sequencing data is not stored under it.
-# Its derived_from field names the sample(s) the MAG was built from. The script follows
+# The sequencing data is not stored under the MAG sample itself. The MAG sample's
+# derived_from field names the sample(s) the MAG was built from. The script follows
 # these links until it reaches a sample that has runs (the sequencing data): that sample
 # is a source sample. A link can also name a run directly; its sample is then the source
 # sample.
@@ -433,18 +433,6 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
 # step, because MAGs can name the bin instead of the source sample. This repeats for up
 # to MAX_TRACE_STEPS steps.
 
-def build_derived_from_query(keys: Iterable[str]) -> str:
-    """Build the ENA search for samples whose derived_from names any of keys:
-
-        ["SAMEA2622837", "ERS492926"] ->
-        related_sample_accession="SAMEA2622837:derived_from" OR
-        related_sample_accession="ERS492926:derived_from"
-
-    Unlike a list of accessions, a search can mix SAMEA and ERS accessions."""
-    terms = ['related_sample_accession="%s:derived_from"' % key for key in keys]
-    return " OR ".join(terms)
-
-
 def source_search_keys(trace_results: Iterable[TraceResult]) -> List[str]:
     """The accessions and runs of all source samples found, for the reverse lookup. This
     includes partly_traced genomes: some of their links failed, but the source samples
@@ -463,8 +451,9 @@ def find_samples_derived_from(client: EnaClient, keys: List[str]) -> Dict[str, L
     {sample: its accessions}, in the order found; each sample is named by its BioSample
     accession where ENA has one."""
     found = {}
-    for start in range(0, len(keys), client.batch_size):
-        query = build_derived_from_query(keys[start:start + client.batch_size])
+    # A query, unlike a list of accessions, can mix SAMEA and ERS accessions.
+    for query in or_queries("related_sample_accession", keys, client.batch_size,
+                            suffix=":derived_from"):
         for row in client.search("sample", SAMPLE_FIELDS, query=query):
             accession = _canonical_sample(row)
             if accession:
@@ -501,9 +490,7 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
     genome can be either. Returns the genomes (non-MAGs included, as not_a_mag) and the
     samples with no MAG."""
     by_sample = {}
-    for start in range(0, len(samples), client.batch_size):
-        chunk = samples[start:start + client.batch_size]
-        query = " OR ".join('sample_accession="%s"' % s for s in chunk)
+    for query in or_queries("sample_accession", samples, client.batch_size):
         for accession_type in (TYPE_GCA, TYPE_ERZ):
             for record in _fetch_genomes(client, accession_type, query=query).values():
                 by_sample.setdefault(record.mag_sample, []).append(record)
@@ -581,8 +568,12 @@ def fingerprint(source_samples: Iterable[str]) -> str:
     return _short_id("sg_", sorted(set(sample for sample in source_samples if sample)))
 
 
+# {source_group_id: the study accessions of its genomes}
+StudiesByGroup = Dict[str, Set[str]]
+
+
 def build_source_groups(records: List[GenomeRecord]) -> StudiesByGroup:
-    """Give every fully traced genome its source group id and its phase 1
+    """Give every traced genome its source group id, and every genome its phase 1
     duplicate_status. Identical copies (sequence_check duplicate) get no group, so they
     are not compared again. Returns {source_group_id: set of study accessions}."""
     for record in records:

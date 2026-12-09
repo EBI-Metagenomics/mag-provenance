@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional
 
 from .common import LOG, _dedupe
 
@@ -54,8 +54,22 @@ Row = Dict[str, str]
 
 
 class EnaError(RuntimeError):
-    """A request ENA rejected, or one that still failed after all retries. The run stops
-    with this error, so a failed request is never mistaken for "ENA found nothing"."""
+    """A request ENA rejected, or one that still failed after all retries."""
+
+
+def or_queries(field: str, values: List[str], batch_size: int, suffix: str = ""
+               ) -> Iterator[str]:
+    """Search ENA for many values: one query per batch_size values, joined with OR.
+    suffix is added to each value:
+
+        or_queries("related_sample_accession", ["SAMEA2622837", "ERS492926"], 500,
+                   suffix=":derived_from") ->
+        'related_sample_accession="SAMEA2622837:derived_from" OR
+         related_sample_accession="ERS492926:derived_from"'
+    """
+    for start in range(0, len(values), batch_size):
+        yield " OR ".join('%s="%s%s"' % (field, value, suffix)
+                          for value in values[start:start + batch_size])
 
 
 class EnaHttpError(Exception):

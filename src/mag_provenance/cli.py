@@ -11,17 +11,18 @@ from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from .common import LOG, _join, _number, _write_tsv
 from .ena_portal_client import EnaClient, EnaError
-from .input_genomes import (Accession, GenomeRecord, IdenticalSets,
+from .input_genomes import (Accession, GenomeRecord,
                             STATUS_ACCESSION_NOT_FOUND, STATUS_INVALID,
                             STATUS_MAG_SAMPLE_NOT_FOUND, STATUS_NOT_A_MAG,
-                            STATUS_REPEATED_INPUT, STATUS_TRACED, StudiesByGroup,
+                            STATUS_REPEATED_INPUT, STATUS_TRACED,
                             classify_accession, lookup_genomes, split_version, versioned)
-from .checksums import (IDENTICAL_FILE, SEQ_DUPLICATE, SEQ_DUPLICATE_KEPT,
+from .checksums import (IDENTICAL_FILE, IdenticalSets, SEQ_DUPLICATE, SEQ_DUPLICATE_KEPT,
                         SEQ_NO_FASTA_FILE, SEQ_UNIQUE, choose_kept_copies,
                         find_identical_sequences, write_identical_sequences_tsv)
 from .trace import (DUP_DUPLICATE, DUP_DUPLICATE_SEQUENCE, DUP_NOT_DUPLICATE,
                     DUP_NO_CLUSTER, DUP_NO_SOURCE_GROUP, DUP_OTHER_STUDY_NO_CLUSTER,
-                    DUP_SINGLE_STUDY, DUP_TO_COMPARE, TraceResult, _multi_study,
+                    DUP_SINGLE_STUDY, DUP_TO_COMPARE, StudiesByGroup, TraceResult,
+                    _multi_study,
                     build_source_groups, find_other_genomes, source_search_keys,
                     studies_by_group, trace_source_samples)
 from .duplicates import (CANDIDATES_FILE, CANDIDATE_COLUMNS, assign_duplicates,
@@ -260,8 +261,8 @@ def _phase1(client: EnaClient, accessions_file: str, outdir: str,
 def _phase2(clusters_file: str, outdir: str) -> None:
     """Run phase 2: read mags.tsv from outdir and the gemsparcl clusters_file, then write
     duplicates.tsv and organism_check_candidates.tsv, and update mags.tsv. Raises
-    ValueError if outdir has no mags.tsv, or if the column names of mags.tsv are not the
-    ones expected."""
+    ValueError if outdir has no mags.tsv, if the column names of mags.tsv are not the
+    ones expected, or if the clusters file has no genome_id or cluster column."""
     LOG.info("")
     LOG.info("Phase 2: compare gemsparcl clusters within source groups used by 2 or more "
              "studies")
@@ -419,6 +420,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         _start_log_file(log_path)
         LOG.info("mag_source_duplicates.py, %s", time.strftime("%Y-%m-%d %H:%M"))
         LOG.info("command: %s", " ".join(shlex.quote(a) for a in [sys.argv[0]] + argv))
+        # Checked before phase 1, so a wrong path doesn't stop the run after hours of
+        # ENA searches.
+        if args.gemsparcl_clusters and not os.path.isfile(args.gemsparcl_clusters):
+            raise ValueError("%s not found" % args.gemsparcl_clusters)
         if args.accessions:
             _phase1(EnaClient(cache_dir=args.cache_dir), args.accessions, args.outdir,
                     fasta_dir=args.fasta_dir, expand=not args.no_expand)

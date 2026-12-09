@@ -23,7 +23,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "src"))
-from mag_provenance import checksums, cli, ena_portal_client, trace  # noqa: E402
+from mag_provenance import (checksums, cli, duplicates, ena_portal_client,  # noqa: E402
+                            input_genomes, trace)
 
 # ---------------------------------------------------------------------------
 # A fake ENA
@@ -35,12 +36,12 @@ from mag_provenance import checksums, cli, ena_portal_client, trace  # noqa: E40
 #
 # The tables hold one source sample, SAMEA9000001, with the runs ERR9000001 and
 # ERR9000002, and samples that point to the source sample in each way the script must
-# handle: by its BioSample, its older accession, one of its runs, or through a bin, and
+# handle: by its BioSample, its ERS accession, one of its runs, or through a bin, and
 # alongside a dead end, an accession not in ENA, or "missing".
 # ---------------------------------------------------------------------------
 
 # A dead end is a sample with no runs and nothing further back.
-SAMPLES = {  # BioSample: (older accession, related_sample_accession)
+SAMPLES = {  # BioSample: (ERS accession, related_sample_accession)
     "SAMEA9000001": ("ERS9000001", ""),                           # the source sample
     "SAMEA9000002": ("ERS9000002", ""),                           # a dead end
     "SAMEA9100001": ("ERS9100001", "SAMEA9000001:derived_from"),  # names the source sample
@@ -400,6 +401,36 @@ class TestSecondRouteToASample(unittest.TestCase):
         self.assertEqual(self.trace("SAMEA9600001").status, "source_not_found")
 
 
+class TestTraceLength(unittest.TestCase):
+    """Tracing stops after MAX_TRACE_STEPS (10) steps. SAMEA9700001 starts a chain of 12
+    samples without runs, and only the last one names the source sample, so the source
+    is never reached.
+
+        SAMEA9700000   names the chain only                   trace_too_long
+        SAMEA9700100   names the source and the chain         partly_traced: the source
+                                                              is found, the chain isn't
+    """
+    SAMPLES = dict(
+        [("SAMEA97000%02d" % i, ("ERS97000%02d" % i,
+                                 "SAMEA97000%02d:derived_from" % (i + 1)))
+         for i in range(0, 12)]
+        + [("SAMEA9700012", ("ERS9700012", "SAMEA9000001:derived_from")),
+           ("SAMEA9700100", ("ERS9700100",
+                             "SAMEA9000001:derived_from;SAMEA9700001:derived_from"))])
+
+    def trace(self, mag_sample):
+        with mock.patch.dict(SAMPLES, self.SAMPLES):
+            return trace.trace_source_samples(FakeClient(), [mag_sample])[mag_sample]
+
+    def test_chain_longer_than_the_limit(self):
+        self.assertEqual(self.trace("SAMEA9700000").status, "trace_too_long")
+
+    def test_source_found_alongside_a_long_chain(self):
+        result = self.trace("SAMEA9700100")
+        self.assertEqual(result.status, "partly_traced")
+        self.assertEqual(result.source_samples, ["SAMEA9000001"])
+
+
 # Samples, runs and genomes for TestRanges.
 RANGE_SAMPLES = {
     "SAMEA9400001": ("ERS9400001", ""),
@@ -481,7 +512,7 @@ class TestRanges(TempDirTest):
 
 class TestReverseLookupFromARun(TempDirTest):
     """GCA_900000002's sample names a run (ERR9000002), not the source sample. Other MAGs
-    from the same source sample may name the sample, its older accession or its other
+    from the same source sample may name the sample, its ERS accession or its other
     run instead, so the reverse lookup searches with all of them and finds all three."""
 
     @classmethod
@@ -496,7 +527,7 @@ class TestReverseLookupFromARun(TempDirTest):
     def test_finds_every_genome_from_the_source_sample(self):
         for genome, names in [("ERZ9000013", "the other run, ERR9000001"),
                               ("GCA_900000001.1", "the sample, SAMEA9000001"),
-                              ("GCA_900000011.1", "its older accession, ERS9000001")]:
+                              ("GCA_900000011.1", "its ERS accession, ERS9000001")]:
             with self.subTest(names):
                 self.assertIn(genome, self.found)
 
@@ -683,6 +714,43 @@ class TestIdenticalSequences(TempDirTest):
                             os.path.join(self.dir, "nope"),
                             "--outdir", os.path.join(self.dir, "res2")])
         self.assertEqual(code, 1)
+
+
+class TestDamagedFastaFile(TempDirTest):
+    """A .gz file damaged in the middle raises zlib.error, not OSError, when read. The
+    genome must get no_fasta_file with a warning, instead of the run stopping."""
+
+    def test_damaged_gz_file(self):
+        path = os.path.join(self.dir, "GCA_900000001.1.fna.gz")
+        data = bytearray(gzip.compress(SAME.encode() * 200))
+        data[len(data) // 2:len(data) // 2 + 20] = b"\xff" * 20
+        with open(path, "wb") as handle:
+            handle.write(bytes(data))
+        record = input_genomes.GenomeRecord(genome_accession="GCA_900000001", version="1",
+                                            input_accession="GCA_900000001",
+                                            source_sample_status="")
+        checksums.find_identical_sequences([record], self.dir)
+        self.assertEqual(record.sequence_check, "no_fasta_file")
+
+
+class TestClustersFile(TempDirTest):
+    """Problems with the clusters file are reported before any work is done."""
+
+    def test_missing_file_stops_the_run_before_phase_1(self):
+        accessions = os.path.join(self.dir, "acc.txt")
+        write_lines(accessions, ["GCA_900000001"])
+        out = os.path.join(self.dir, "out")
+        code, screen = run_main(["--accessions", accessions, "--gemsparcl-clusters",
+                                 os.path.join(self.dir, "nope.csv"), "--outdir", out])
+        self.assertEqual(code, 1)
+        self.assertIn("nope.csv not found", screen)
+        self.assertFalse(os.path.exists(os.path.join(out, "mags.tsv")))
+
+    def test_empty_file(self):
+        path = os.path.join(self.dir, "empty_clusters.csv")
+        open(path, "w").close()
+        with self.assertRaisesRegex(ValueError, "has no header line"):
+            duplicates.read_gemsparcl_clusters(path, {"GCA_900000001.1"})
 
 
 # ---------------------------------------------------------------------------

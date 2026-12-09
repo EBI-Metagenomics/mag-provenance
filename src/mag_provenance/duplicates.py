@@ -3,9 +3,9 @@ from dataclasses import dataclass
 from typing import Dict, Iterable, List, Set, Tuple
 
 from .common import LOG, _join, _number, _write_tsv
-from .input_genomes import GenomeRecord, StudiesByGroup, split_version, versioned
+from .input_genomes import GenomeRecord, split_version, versioned
 from .trace import (DUP_DUPLICATE, DUP_NOT_DUPLICATE, DUP_NO_CLUSTER,
-                    DUP_OTHER_STUDY_NO_CLUSTER, _multi_study, _short_id)
+                    DUP_OTHER_STUDY_NO_CLUSTER, StudiesByGroup, _multi_study, _short_id)
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +31,9 @@ def read_gemsparcl_clusters(path: str, genomes: Set[str]) -> Dict[str, str]:
         columns = {name.lower(): name for name in (reader.fieldnames or ())}
         id_col = columns.get("genome_id")
         cluster_col = columns.get("cluster")
+        if not reader.fieldnames:
+            raise ValueError("%s has no header line; expected the columns genome_id and "
+                             "cluster" % path)
         if not id_col or not cluster_col:
             raise ValueError(
                 "%s: expected genome_id and cluster columns, found %s"
@@ -61,11 +64,12 @@ def attach_clusters(records: Iterable[GenomeRecord], assignments: Dict[str, str]
 
 def _fasta_url(record: GenomeRecord) -> str:
     """The link to download the genome's sequence: fasta_ftp if ENA has one (ERZ
-    analyses), otherwise ENA's FASTA download (e.g. for GCA_937896655)."""
+    analyses), otherwise ENA's FASTA download of the version in mags.tsv (e.g. for
+    GCA_937896655.1)."""
     if record.fasta_ftp:
         ftp = record.fasta_ftp.split(";")[0].strip()
         return ftp if ftp.startswith("http") else "https://" + ftp
-    return ENA_FASTA_URL % record.genome_accession
+    return ENA_FASTA_URL % versioned(record)
 
 
 def build_organism_check_candidates(records: List[GenomeRecord],

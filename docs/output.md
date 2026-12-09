@@ -30,7 +30,8 @@ updates it.
 Copied from ENA: the genome's accession (`genome_accession`), its sample (`mag_sample`),
 the runs it lists (`declared_runs`), study, center, last update, assembly and binning
 software, the submitter's own completeness and contamination scores, assembly type,
-taxonomy and FASTA link (`fasta_ftp`). `genome_accession` is written with its version
+taxonomy and, for ERZ analyses, the address of the sequence file (`fasta_ftp`; ENA's
+assembly search has no such field, so it is empty for GCAs). `genome_accession` is written with its version
 (GCA_937896655.1), which phase 2 uses to match the clusters file.
 
 Added by the script:
@@ -82,7 +83,7 @@ stay.
 
 | Value | |
 |---|---|
-| `unique` | no other input genome has the same sequence |
+| `unique` | no other checked input genome has the same sequence |
 | `duplicate_kept` | one of a set of input genomes with the same sequence: the copy kept for the comparisons |
 | `duplicate` | another copy of that set; it gets `duplicate_status` `duplicate_sequence` |
 | `no_fasta_file` | no usable FASTA file: missing, another version, empty or unreadable |

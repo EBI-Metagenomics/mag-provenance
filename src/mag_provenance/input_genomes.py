@@ -1,8 +1,8 @@
 import re
 from dataclasses import dataclass, field, replace
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
-from .ena_portal_client import EnaClient, Row
+from .ena_portal_client import EnaClient, Row, or_queries
 
 
 # ---------------------------------------------------------------------------
@@ -176,12 +176,6 @@ class GenomeRecord:
     sequence_md5: str = ""
 
 
-# {source_group_id: the study accessions of its genomes}
-StudiesByGroup = Dict[str, Set[str]]
-# {checksum: the genomes with that sequence}, for sets of 2 or more identical genomes
-IdenticalSets = Dict[str, List[GenomeRecord]]
-
-
 # Where to look up each type of input accession: (ENA endpoint, fields to request, column
 # that holds the accession). For example, ERZ21930252 is searched in "analysis" and comes
 # back in the "analysis_accession" column. An accession sent to the wrong endpoint gets
@@ -289,9 +283,7 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
             continue
         # ENA rejects a WGS set with a 4-letter prefix (e.g. NVUE02000000) in an accession
         # list, with HTTP 400 for the whole request, but finds it with a query.
-        for start in range(0, len(queries), client.batch_size):
-            query = " OR ".join('accession="%s"' % q
-                                for q in queries[start:start + client.batch_size])
+        for query in or_queries("accession", queries, client.batch_size):
             found.update(_fetch_genomes(client, accession_type, query=query))
 
     # The wgs_set endpoint has no center, software or quality fields, so a WGS set is

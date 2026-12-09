@@ -156,7 +156,7 @@ them in one go. The script never runs gemsparcl and never downloads a genome.
 **Step 1: compare sequences (with `--fasta-dir`).** The same genome is sometimes
 deposited more than once. The script computes a checksum of each input MAG's sequences
 from its FASTA file. Genomes with the same checksum are compared only once in phase 2:
-one copy is kept, and the others get `duplicate_sequence`. Every copy is still traced in
+one copy is kept, and the other copies get `duplicate_sequence`. Every copy is still traced in
 step 2, so its provenance is recorded.
 
 **Step 2: trace each genome back to its source samples.** A MAG has its own sample in
@@ -165,8 +165,9 @@ follows `derived_from` until it reaches a sample with runs: that is a source sam
 example, GCA_937896655 has the sample SAMEA14075323, whose `derived_from` names
 SAMEA2620995, a sample with runs. So the source sample of GCA_937896655 is SAMEA2620995.
 
-- The trace can take several steps, such as MAG sample → bin sample → source sample. The
-  trace stops after 10 steps (`trace_too_long`).
+- The trace can take several steps, such as MAG sample → bin sample → source sample. It
+  stops after 10 steps: the genome gets `trace_too_long`, or `partly_traced` if other
+  links did lead to source samples.
 - When `derived_from` names a run, the run's sample is the source sample.
 - When `derived_from` names several samples (a co-assembly), each one is followed, so a
   genome can have several source samples.

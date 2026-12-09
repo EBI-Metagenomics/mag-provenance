@@ -1,11 +1,11 @@
 import gzip
 import hashlib
 import os
-from typing import Iterator, List, Optional, Tuple
+import zlib
+from typing import Dict, Iterator, List, Optional, Tuple
 
 from .common import LOG, _dedupe, _join, _number, _write_tsv
-from .input_genomes import (GenomeRecord, IdenticalSets, STATUS_TRACED, split_version,
-                            versioned)
+from .input_genomes import GenomeRecord, STATUS_TRACED, split_version, versioned
 
 
 # ---------------------------------------------------------------------------
@@ -39,6 +39,9 @@ IDENTICAL_COLUMNS = ["sequence_md5", "kept_genome", "n_genomes", "genomes", "stu
 # A copy from EMG is preferred as the kept one.
 EBI_CENTER_NAME = "EMG"
 
+# {checksum: the genomes with that sequence}, for sets of 2 or more identical genomes
+IdenticalSets = Dict[str, List[GenomeRecord]]
+
 
 def _accession_of_file(name: str) -> Optional[Tuple[str, str]]:
     """Read the accession from a FASTA file name:
@@ -60,7 +63,7 @@ def find_fasta_files(fasta_dir: str, records: List[GenomeRecord]
     """Find each record's FASTA file in fasta_dir by its name: GCA_937896655.1.fna.gz or
     GCA_937896655.fna.gz for GCA_937896655 at version 1. A file named with another
     version, such as GCA_937896655.2.fna.gz, is not used. Returns [(record, path)] and
-    the names of the files not used."""
+    the names of the files that hold another version of one of these genomes."""
     files_by_accession = {}  # {accession: [(version, file name)]}
     for name in sorted(os.listdir(fasta_dir)):
         parsed = _accession_of_file(name)
@@ -120,7 +123,7 @@ def find_identical_sequences(records: List[GenomeRecord], fasta_dir: str) -> Ide
     for record, path in files:
         try:
             checksum = sequence_checksum(path)
-        except (OSError, EOFError) as exc:
+        except (OSError, EOFError, zlib.error) as exc:  # zlib.error: a damaged .gz file
             LOG.warning("can't read %s: %s", path, exc)
             continue
         if not checksum:
