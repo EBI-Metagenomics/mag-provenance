@@ -1,0 +1,6 @@
+duplicate_id	source_group_id	gemsparcl_cluster	n_genomes	n_studies	declared_runs_match	genomes	studies	center_names
+dup_2d97aef30bc1	sg_e892b8611c8c	4217	2	2	same	GCA_913046085.1,GCA_963996955.1	PRJEB22493,PRJEB37807	EMG
+dup_760f120e86c3	sg_e892b8611c8c	1573	2	2	unknown	GCA_913043215.1,GCA_977268975.1	PRJEB104710,PRJEB37807	EMG,Helmholtz-Zentrum fur Umweltforschung
+dup_91719fd6a77b	sg_e892b8611c8c	9475	4	4	unknown	GCA_913030615.1,GCA_937901325.1,GCA_963996665.1,GCA_977248835.1	PRJEB104710,PRJEB22493,PRJEB37807,PRJEB51078	EMG,European Bioinformatics Institute,Helmholtz-Zentrum fur Umweltforschung
+dup_a41133409dd8	sg_e892b8611c8c	13546	4	4	unknown	GCA_913052105.1,GCA_937901285.1,GCA_963996905.1,GCA_977296715.1	PRJEB104710,PRJEB22493,PRJEB37807,PRJEB51078	EMG,European Bioinformatics Institute,Helmholtz-Zentrum fur Umweltforschung
+dup_e4168b00ae24	sg_e892b8611c8c	14786	4	4	unknown	GCA_913043195.1,GCA_937896685.1,GCA_963996385.1,GCA_977264975.1	PRJEB104710,PRJEB22493,PRJEB37807,PRJEB51078	EMG,European Bioinformatics Institute,Helmholtz-Zentrum fur Umweltforschung

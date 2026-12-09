@@ -889,5 +889,41 @@ class TestEnaRequests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(out, "mags.tsv")))
 
 
+# ---------------------------------------------------------------------------
+# The example in examples/, run end to end on saved ENA answers
+# ---------------------------------------------------------------------------
+
+EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "examples")
+
+
+class TestExample(TempDirTest):
+    """Runs the example in examples/ with both phases and compares the output files with
+    examples/expected/. ENA's answers come from examples/ena_cache/, so this checks the
+    script on real ENA data without a network. Any attempt to reach ENA fails the test:
+    it means the script now sends a search the cache doesn't hold, so the example must be
+    run again with network access and examples/expected/ updated."""
+
+    def test_output_matches_expected(self):
+        def no_network(*args, **kwargs):
+            raise AssertionError("the example tried to reach ENA")
+
+        args = ["--accessions", os.path.join(EXAMPLES, "accessions.txt"),
+                "--fasta-dir", os.path.join(EXAMPLES, "fasta"),
+                "--gemsparcl-clusters", os.path.join(EXAMPLES, "gemsparcl_clusters.csv"),
+                "--cache-dir", os.path.join(EXAMPLES, "ena_cache"),
+                "--outdir", self.dir]
+        with mock.patch.object(ena_portal_client.urllib.request, "urlopen", no_network), \
+                contextlib.redirect_stderr(io.StringIO()):
+            cli.main(args)
+        for name in ["mags.tsv", "duplicates.tsv", "organism_check_candidates.tsv",
+                     "identical_sequences.tsv"]:
+            with self.subTest(name):
+                with open(os.path.join(self.dir, name), encoding="utf-8") as got, \
+                        open(os.path.join(EXAMPLES, "expected", name),
+                             encoding="utf-8") as expected:
+                    self.assertEqual(got.read(), expected.read())
+
+
 if __name__ == "__main__":
     unittest.main()

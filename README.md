@@ -116,6 +116,10 @@ python3 mag_source_duplicates.py --accessions accessions.txt --fasta-dir fasta/ 
 
 The main result is `results/duplicates.tsv`, one row per group of duplicates.
 
+To try it first on a small real example, with no network access, see
+[examples/README.md](examples/README.md): three MAGs, their source sample in ENA, and 64
+genomes from 5 studies that fall into 5 duplicate groups.
+
 ---
 
 ## What counts as a duplicate
@@ -369,4 +373,5 @@ python3 -m unittest discover tests
 ```
 
 The tests fake ENA and use temporary files, so they need no network access and no FASTA
-folder.
+folder. One test, `TestExample`, runs the example in [examples/](examples/README.md) on
+saved ENA answers and checks its output against `examples/expected/`.

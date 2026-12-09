@@ -1,0 +1,4 @@
+accession	version	study_accession	center_name	sample_accession	run_accession	binning_software	assembly_software	completeness_score	contamination_score	assembly_type	last_updated	tax_id	scientific_name
+GCA_963996955	1	PRJEB22493	EMG	SAMEA115420190	ERR598947	MGnify-genomes-generation-pipeline_v1.0.0	metaspades_v3.12.0	99.38	0.05	Metagenome-Assembled Genome (MAG)	2024-06-04	114053	uncultured Pseudoalteromonas sp.
+GCA_913046085	1	PRJEB37807	EMG	SAMEA9694440	ERR598947	MetaBAT v2.12.1		95.0	1.24	Metagenome-Assembled Genome (MAG)	2021-09-30	114053	uncultured Pseudoalteromonas sp.
+GCA_937896655	1	PRJEB51078	European Bioinformatics Institute	SAMEA14075323	ERR599131	CONCOCT v1.1	metaSPAdes	98.55	0.89	Metagenome-Assembled Genome (MAG)	2026-11-15	484498	Thalassolituus maritimus

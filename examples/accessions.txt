@@ -1,0 +1,8 @@
+# The README's example genome: traced to the source sample SAMEA2620995. No FASTA file
+# is given for it, so its sequence_check is no_fasta_file.
+GCA_937896655.1
+# Two genomes from the same source sample and run (ERR598947), deposited by two studies.
+# Their FASTA files are in fasta/: the sequences differ, but gemsparcl puts both in
+# cluster 4217, so they are duplicates.
+GCA_913046085.1
+GCA_963996955.1
