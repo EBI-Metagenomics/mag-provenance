@@ -69,35 +69,21 @@ def classify_accession(raw: str) -> Accession:
 # Looking up each input genome in ENA (phase 1)
 # ---------------------------------------------------------------------------
 
-# Values of the source_sample_status column in mags.tsv:
-#   traced                every derived_from link led to a source sample
-#   partly_traced         some links led to source samples, but at least one did not, so
-#                         the genome gets no source group
-#   mag_sample_not_found  the genome's ENA record names no sample (e.g. the reference
-#                         genome GCA_000001405), or names one that ENA's search doesn't
-#                         find (e.g. the NCBI sample SAMN30429671)
-#   no_derived_from       the MAG sample's derived_from is empty or holds no accession
-#                         (e.g. "missing")
-#   source_not_found      derived_from names an accession, but no sample with runs was
-#                         found behind it: ENA's search doesn't find that accession (e.g.
-#                         the suppressed sample ERS950426), or it is a sample with no
-#                         runs and nothing further back (e.g. SRS1615213)
-#   trace_too_long        no sample with runs within MAX_TRACE_STEPS (10) steps
-#   not_a_mag             ENA's assembly_type is in NON_MAG_ASSEMBLY_TYPES
-#   repeated_input        the same genome as an earlier input line
-#   accession_not_found   a GCA, ERZ or WGS accession that ENA's search doesn't find,
-#                         because it doesn't exist or isn't public (e.g. suppressed)
-#   invalid_accession     not a GCA, ERZ or WGS accession, e.g. GCF_000001405
-STATUS_TRACED = "traced"
-STATUS_PARTLY_TRACED = "partly_traced"
-STATUS_MAG_SAMPLE_NOT_FOUND = "mag_sample_not_found"
-STATUS_NO_DERIVED_FROM = "no_derived_from"
-STATUS_SOURCE_NOT_FOUND = "source_not_found"
-STATUS_TRACE_TOO_LONG = "trace_too_long"
-STATUS_NOT_A_MAG = "not_a_mag"
-STATUS_REPEATED_INPUT = "repeated_input"
-STATUS_ACCESSION_NOT_FOUND = "accession_not_found"
-STATUS_INVALID = "invalid_accession"
+# The values of the source_sample_status column, each with a short note.
+# docs/output.md explains them in full.
+STATUS_TRACED = "traced"                              # each link led to a source sample, or
+                                                      # the MAG sample has runs itself
+STATUS_PARTLY_TRACED = "partly_traced"                # some links led to source samples,
+                                                      # but at least one didn't
+STATUS_MAG_SAMPLE_NOT_FOUND = "mag_sample_not_found"  # the genome names no sample, or one
+                                                      # that ENA's search doesn't find
+STATUS_NO_DERIVED_FROM = "no_derived_from"            # derived_from names no accession
+STATUS_SOURCE_NOT_FOUND = "source_not_found"          # no sample with runs behind the links
+STATUS_TRACE_TOO_LONG = "trace_too_long"              # no sample with runs within 10 steps
+STATUS_NOT_A_MAG = "not_a_mag"                        # ENA's assembly_type says not a MAG
+STATUS_REPEATED_INPUT = "repeated_input"              # same genome as an earlier input line
+STATUS_ACCESSION_NOT_FOUND = "accession_not_found"    # ENA's search doesn't find the genome
+STATUS_INVALID = "invalid_accession"                  # not a GCA, ERZ or WGS accession
 
 # ENA assembly_type values that are not MAGs. These genomes get not_a_mag and are not
 # traced. Any other value, or none, counts as a MAG: a genome is left out only when ENA
@@ -138,17 +124,10 @@ WGS_FIELDS = [
 
 @dataclass
 class GenomeRecord:
-    """One genome, as one row of mags.tsv. The field names are the column names.
-
-    Read from ENA: the study, center, software, quality scores, taxonomy and fasta_ftp.
-    Added by the script: sequence_check, sequence_md5, source_sample_status,
-    source_samples, source_group_id, duplicate_status and gemsparcl_cluster (set in
-    phase 2).
-
-    version and assembly_accession are not written to mags.tsv: the version is added to
-    genome_accession (GCA_937896655.1), and assembly_accession (the GCA of a WGS set,
-    e.g. GCA_937896655 for CALBOS01) is only used to look the set up.
-    """
+    """One genome, as one row of mags.tsv; the field names are the column names. Two
+    fields have no column: version is written as part of genome_accession
+    (GCA_937896655.1), and assembly_accession (the GCA of a WGS set, e.g. GCA_937896655
+    for CALBOS01) is only used to look the set up."""
 
     genome_accession: str
     input_accession: str
@@ -201,11 +180,8 @@ _RENAMED_FIELDS = {
 
 def _row_to_record(row: Row, acc_key: str) -> GenomeRecord:
     """Turn one row from the assembly, analysis or wgs_set endpoint into a GenomeRecord.
-
     source_sample_status starts empty, and is set later to not_a_mag or to the result of
-    tracing. run_accession can list several runs separated by ";" or ","; they become
-    declared_runs.
-    """
+    tracing."""
     declared = [r.strip() for r in re.split(r"[;,]", row.get("run_accession", ""))
                 if r.strip()]
     return GenomeRecord(
@@ -232,12 +208,9 @@ def _version_key(value: Optional[str]) -> int:
 def _fetch_genomes(client: EnaClient, accession_type: str,
                    accessions: Optional[List[str]] = None,
                    query: Optional[str] = None) -> Dict[str, GenomeRecord]:
-    """Fetch genomes of one type (TYPE_GCA, TYPE_ERZ or TYPE_WGS) by accession list or
-    search query.
-
-    ENA returns one row per version; only the latest is kept. Returns
-    {unversioned accession: GenomeRecord}.
-    """
+    """Fetch genomes of one type (TYPE_GCA, TYPE_ERZ or TYPE_WGS) by accessions or query.
+    ENA returns one row per version; only the latest is kept. Returns {unversioned
+    accession: GenomeRecord}."""
     result, fields, acc_key = ENDPOINTS[accession_type]
     latest = {}
     for row in client.search(result, fields, query=query, accessions=accessions):
@@ -250,13 +223,9 @@ def _fetch_genomes(client: EnaClient, accession_type: str,
 
 def lookup_genomes(client: EnaClient, accessions: List[Accession]
                    ) -> Dict[str, GenomeRecord]:
-    """Look up every input accession in ENA.
-
-    Returns {input line: GenomeRecord}, one per line. A line that can't be looked up
-    still gets a record, with source_sample_status saying why (invalid_accession,
-    accession_not_found, repeated_input), so every input accession appears in mags.tsv
-    (an exact repeat of a line is skipped when the file is read).
-    """
+    """Look up every input accession in ENA. Returns {input line: GenomeRecord}, one
+    per line, so every input appears in mags.tsv: a line that can't be looked up gets a
+    status saying why (invalid_accession, accession_not_found, repeated_input)."""
     records = {}
     wanted = []
     for accession in accessions:
@@ -299,9 +268,8 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
             if gca in upgraded:
                 found[query] = upgraded[gca]
 
-    # One record per input line. When two lines give the same genome (GCA_937896655 and
-    # GCA_937896655.1, or CALBOS01 and its GCA_937896655), the later line gets
-    # repeated_input.
+    # When two lines give the same genome (e.g. CALBOS01 and its GCA_937896655), the
+    # later line gets repeated_input.
     taken = set()
     for accession in wanted:
         record = found.get(accession.query)

@@ -29,15 +29,11 @@ from mag_provenance import (checksums, cli, duplicates, ena_portal_client,  # no
 # ---------------------------------------------------------------------------
 # A fake ENA
 #
-# FakeClient answers the script's ENA searches from the small tables below, so the tests
-# run without a network, in a fraction of a second, and on data that changes in ENA
-# can't break them. The accessions are made up for the tests; a few happen to exist in
-# ENA, but the tests never contact ENA.
-#
-# The tables hold one source sample, SAMEA9000001, with the runs ERR9000001 and
-# ERR9000002, and samples that point to the source sample in each way the script must
-# handle: by its BioSample, its ERS accession, one of its runs, or through a bin, and
-# alongside a dead end, an accession not in ENA, or "missing".
+# FakeClient answers from the tables below, so changes in ENA's data can't break the
+# tests. The accessions are made up. The tables hold one source sample, SAMEA9000001,
+# with the runs ERR9000001 and ERR9000002, and samples that name it in each way the
+# script must handle: by its BioSample, its ERS accession, one of its runs, or through a
+# bin, and alongside a dead end, an accession not in ENA, or "missing".
 # ---------------------------------------------------------------------------
 
 # A dead end is a sample with no runs and nothing further back.
@@ -58,6 +54,7 @@ SAMPLES = {  # BioSample: (ERS accession, related_sample_accession)
     "SAMEA9200005": ("ERS9200005", "SAMEA9000001:derived_from"),  # a non-MAG and a MAG
     "SAMEA9200006": ("ERS9200006", "SAMEA9000001:derived_from"),  # a co-assembly, no MAG
     "SAMEA9200007": ("ERS9200007", "SAMEA9200006:derived_from"),  # names the co-assembly
+    "SAMEA9200008": ("ERS9200008", "SAMEA9000001:derived_from"),  # holds only a BAM file
 }
 RUNS = [("ERR9000001", "SAMEA9000001", "ERS9000001"),
         ("ERR9000002", "SAMEA9000001", "ERS9000001")]
@@ -83,7 +80,10 @@ ANALYSES = {
     "ERZ9000011": ("", "PRJEB5", "SAMEA9200001", MAG, "ERR9000002"),   # GCA_900000011's ERZ
     "ERZ9000013": ("", "PRJEB7", "SAMEA9200004", MAG, "ERR9000001"),
     "ERZ9000016": ("", "PRJEB9", "SAMEA9200006", "primary metagenome", ""),
+    "ERZ9000018": ("", "PRJEB10", "SAMEA9200008", "", ""),
 }
+# ERZ analyses that are not assemblies. The others are SEQUENCE_ASSEMBLY.
+ANALYSIS_TYPES = {"ERZ9000018": "REFERENCE_ALIGNMENT", "ERZ9800047": "REFERENCE_ALIGNMENT"}
 # WGS set: its GCA. Sets with a 4-letter prefix are the older format.
 WGS_SETS = {
     "ABCD01000000": "GCA_900000001",     # 4-letter prefix
@@ -129,8 +129,12 @@ class FakeClient:
             table = ASSEMBLIES if result == "assembly" else ANALYSES
             key = "accession" if result == "assembly" else "analysis_accession"
             samples = {v for k, v in terms if k == "sample_accession"}
+            analysis_types = {v for k, v in terms if k == "analysis_type"}
             rows = []
             for acc, (ver, study, sample, atype, runs) in table.items():
+                if (analysis_types and result == "analysis" and
+                        ANALYSIS_TYPES.get(acc, "SEQUENCE_ASSEMBLY") not in analysis_types):
+                    continue
                 if acc in wanted or (sample and sample in samples):
                     row = {key: acc, "study_accession": study, "sample_accession": sample,
                            "assembly_type": atype, "run_accession": runs,
@@ -255,6 +259,11 @@ class TestBothPhases(TempDirTest):
 
     def test_erz_copy_of_a_gca_is_dropped(self):
         self.assertNotIn("ERZ9000011", self.by_genome)
+
+    def test_erz_that_is_not_an_assembly_is_left_out(self):
+        """ERZ9000018 is a BAM file. Its assembly_type is empty, so without the
+        analysis_type filter it would count as a MAG."""
+        self.assertNotIn("ERZ9000018", self.by_genome)
 
     def test_found_non_mag_is_listed(self):
         self.assertEqual(self.by_genome["GCA_900000014.1"]["source_sample_status"],
@@ -429,6 +438,100 @@ class TestTraceLength(unittest.TestCase):
         result = self.trace("SAMEA9700100")
         self.assertEqual(result.status, "partly_traced")
         self.assertEqual(result.source_samples, ["SAMEA9000001"])
+
+
+# ---------------------------------------------------------------------------
+# A MAG sample that holds the runs itself
+# ---------------------------------------------------------------------------
+
+# Samples, runs and genomes for TestMagSampleWithRuns.
+OWN_SAMPLES = {
+    "SAMEA9800001": ("ERS9800001", ""),                           # has runs, holds MAGs
+    "SAMEA9810001": ("ERS9810001", "SAMEA9800001:derived_from"),  # names SAMEA9800001
+    "SAMEA9800002": ("ERS9800002", "SAMEA9000001:derived_from"),  # has runs and a link
+}
+OWN_RUNS = [("ERR9800001", "SAMEA9800001", "ERS9800001"),
+            ("ERR9800002", "SAMEA9800002", "ERS9800002")]
+OWN_ASSEMBLIES = {
+    "GCA_900000041": ("1", "PRJEB20", "SAMEA9800001", MAG, ""),
+    "GCA_900000042": ("1", "PRJEB20", "SAMEA9800001", MAG, ""),
+    "GCA_900000043": ("1", "PRJEB21", "SAMEA9810001", MAG, ""),
+    "GCA_900000044": ("1", "PRJEB22", "SAMEA9800002", MAG, ""),
+    "GCA_900000045": ("1", "PRJEB23", "SAMEA9800001", "primary metagenome", ""),
+    "GCA_900000046": ("1", "PRJEB24", "SAMEA9800001", "", ""),
+}
+OWN_ANALYSES = {
+    "ERZ9800047": ("", "PRJEB25", "SAMEA9800001", "", ""),       # a BAM file
+}
+
+
+class TestMagSampleWithRuns(TempDirTest):
+    """Some studies file their MAGs under the sample that holds the runs, instead of a
+    MAG sample of their own (in ENA, e.g. GCA_901458655 under SAMEA5534342). That sample
+    is the MAG's source sample, and the reverse lookup must find the MAGs filed under it,
+    or another study's copy of them is never compared.
+
+        SAMEA9800001   has run ERR9800001    GCA_900000041, GCA_900000042 (PRJEB20) are
+                                             filed under it. So are GCA_900000045, a
+                                             primary metagenome (not_a_mag), GCA_900000046
+                                             with no assembly_type (kept as a MAG, as
+                                             everywhere), and ERZ9800047, a BAM file (left
+                                             out: only GCAs are searched there)
+        SAMEA9810001   names SAMEA9800001    GCA_900000043 (PRJEB21)
+        SAMEA9800002   has run ERR9800002    GCA_900000044 (PRJEB22); its derived_from
+                       and names             isn't followed, like that of any sample with
+                       SAMEA9000001          runs
+
+    The run starting from GCA_900000041 finds GCA_900000043 through derived_from. The run
+    starting from GCA_900000043 finds GCA_900000041 and GCA_900000042 filed under its
+    source sample.
+    """
+
+    @classmethod
+    def run_from(cls, genome):
+        outdir = os.path.join(cls.dir, genome)
+        os.mkdir(outdir)
+        accessions = os.path.join(outdir, "acc.txt")
+        write_lines(accessions, [genome])
+        this = sys.modules[__name__]
+        with mock.patch.dict(SAMPLES, OWN_SAMPLES), \
+                mock.patch.dict(ASSEMBLIES, OWN_ASSEMBLIES), \
+                mock.patch.dict(ANALYSES, OWN_ANALYSES), \
+                mock.patch.object(this, "RUNS", RUNS + OWN_RUNS):
+            run_main(["--accessions", accessions, "--outdir", outdir])
+        return {r["genome_accession"]: r
+                for r in read_tsv(os.path.join(outdir, "mags.tsv"))}
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.from_filed_under = cls.run_from("GCA_900000041")
+        cls.from_derived_from = cls.run_from("GCA_900000043")
+        cls.with_link = cls.run_from("GCA_900000044")
+
+    def test_mag_sample_with_runs_is_its_own_source_sample(self):
+        row = self.from_filed_under["GCA_900000041.1"]
+        self.assertEqual(row["source_sample_status"], "traced")
+        self.assertEqual(row["source_samples"], "SAMEA9800001")
+
+    def test_both_directions_find_the_other_study(self):
+        group = trace.fingerprint(["SAMEA9800001"])
+        for name, rows in [("from the MAG filed under the sample", self.from_filed_under),
+                           ("from the MAG that names the sample", self.from_derived_from)]:
+            with self.subTest(name):
+                self.assertEqual(
+                    {g: (r["source_group_id"], r["duplicate_status"])
+                     for g, r in rows.items()},
+                    {"GCA_900000041.1": (group, "to_compare"),
+                     "GCA_900000042.1": (group, "to_compare"),
+                     "GCA_900000043.1": (group, "to_compare"),
+                     "GCA_900000045.1": ("", "no_source_group"),
+                     "GCA_900000046.1": (group, "to_compare")})
+
+    def test_derived_from_of_a_sample_with_runs_is_not_followed(self):
+        row = self.with_link["GCA_900000044.1"]
+        self.assertEqual(row["source_sample_status"], "traced")
+        self.assertEqual(row["source_samples"], "SAMEA9800002")
 
 
 # Samples, runs and genomes for TestRanges.
@@ -862,15 +965,30 @@ class TestEnaRequests(unittest.TestCase):
                 self.ask(["ERROR occurred"], client=client)
             self.assertEqual(os.listdir(cache), [])
 
+    def test_empty_answer_to_a_list_is_asked_again_once(self):
+        # During outages ENA sometimes answers with an empty table instead of an error.
+        header_only = "sample_accession\n"
+        for outcomes, found in [([header_only, ROWS], 1), ([header_only, header_only], 0)]:
+            with self.subTest(found=found):
+                rows, network = self.ask(outcomes, accessions=["SAMEA2622837"])
+                self.assertEqual(len(rows), found)
+                self.assertEqual(len(network.sent), 2)
+
+    def test_empty_answer_is_not_cached(self):
+        with tempfile.TemporaryDirectory() as cache:
+            client = ena_portal_client.EnaClient(cache_dir=cache, retry_wait=0)
+            self.ask(["sample_accession\n"], client=client)
+            self.assertEqual(os.listdir(cache), [])
+
     def test_sample_accession_forms_go_in_separate_requests(self):
-        _, network = self.ask(["", ""], accessions=["SAMEA2622837", "ERS811241"])
+        _, network = self.ask([ROWS, ROWS], accessions=["SAMEA2622837", "ERS811241"])
         sent = sorted(s["includeAccessions"][0] for s in network.sent)
         self.assertEqual(sent, ["ERS811241", "SAMEA2622837"])
 
     def test_accessions_are_sent_in_batches(self):
         client = ena_portal_client.EnaClient(retry_wait=0, batch_size=2)
         accessions = ["GCA_90000000%s" % i for i in range(1, 6)]
-        _, network = self.ask(["", "", ""], client=client, accessions=accessions)
+        _, network = self.ask([ROWS] * 3, client=client, accessions=accessions)
         self.assertEqual([s["includeAccessions"][0].count(",") + 1 for s in network.sent],
                          [2, 2, 1])
 
@@ -898,22 +1016,24 @@ EXAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 
 class TestExample(TempDirTest):
-    """Runs the example in examples/ with both phases and compares the output files with
-    examples/expected/. ENA's answers come from examples/ena_cache/, so this checks the
-    script on real ENA data without a network. Any attempt to reach ENA fails the test:
-    it means the script now sends a search the cache doesn't hold, so the example must be
-    run again with network access and examples/expected/ updated."""
+    """Both phases on the example, with the output compared to examples/expected/.
+    ENA's answers come from examples/ena_cache/; a search not saved there gets an empty
+    table, because empty answers are not saved. If the script now sends a new search
+    that should find something, the test fails: run the example again on ENA and update
+    examples/expected/."""
 
     def test_output_matches_expected(self):
-        def no_network(*args, **kwargs):
-            raise AssertionError("the example tried to reach ENA")
+        def ena_finds_nothing(*args, **kwargs):
+            return _Answer("accession\n")
 
         args = ["--accessions", os.path.join(EXAMPLES, "accessions.txt"),
                 "--fasta-dir", os.path.join(EXAMPLES, "fasta"),
                 "--gemsparcl-clusters", os.path.join(EXAMPLES, "gemsparcl_clusters.csv"),
                 "--cache-dir", os.path.join(EXAMPLES, "ena_cache"),
                 "--outdir", self.dir]
-        with mock.patch.object(ena_portal_client.urllib.request, "urlopen", no_network), \
+        with mock.patch.object(ena_portal_client.urllib.request, "urlopen",
+                               ena_finds_nothing), \
+                mock.patch.object(ena_portal_client.time, "sleep"), \
                 contextlib.redirect_stderr(io.StringIO()):
             cli.main(args)
         for name in ["mags.tsv", "duplicates.tsv", "organism_check_candidates.tsv",

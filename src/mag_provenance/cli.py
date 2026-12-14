@@ -197,12 +197,11 @@ def _apply_trace(record: GenomeRecord, trace_result: Optional[TraceResult]) -> N
 def run_pipeline(client: EnaClient, accessions: List[Accession],
                  expand_enabled: bool = True, fasta_dir: Optional[str] = None
                  ) -> Tuple[List[GenomeRecord], StudiesByGroup, Optional[IdenticalSets]]:
-    """Phase 1. Look up the input genomes, compare their sequences (with fasta_dir),
-    trace them to their source samples, keep one copy of each set of identical genomes,
-    find other genomes from the source samples (reverse lookup), trace those too, and
-    build the source groups. Returns the records, {source_group_id: studies}, and the
-    sets of identical genomes (None without fasta_dir).
-    """
+    """Phase 1: look up the input genomes in ENA, compare their sequences (with
+    fasta_dir), trace them to their source samples, find the other genomes built from
+    those samples and trace them too, then build the source groups (see more in README).
+    Returns the records, {source_group_id: studies}, and the sets of identical genomes
+    (None without fasta_dir)."""
     records = lookup_genomes(client, accessions)
     inputs = [records[a.raw] for a in accessions]
     # Every input MAG is checked for identical sequences, including those that can't be
@@ -223,7 +222,8 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
     all_records = list(inputs)
     if expand_enabled and sources:
         known = {r.mag_sample for r in inputs if r.mag_sample}
-        found = find_other_genomes(client, source_search_keys(sources.values()), known)
+        found = find_other_genomes(client, source_search_keys(sources.values()), known,
+                                   {r.genome_accession for r in inputs})
         to_trace = [r for r in found if not r.source_sample_status]
         extra_sources = (trace_source_samples(client, [r.mag_sample for r in to_trace])
                          if to_trace else {})
@@ -236,10 +236,8 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
 
 def _phase1(client: EnaClient, accessions_file: str, outdir: str,
             fasta_dir: Optional[str] = None, expand: bool = True) -> None:
-    """Run phase 1 on the accessions in accessions_file and write mags.tsv (and, with
-    fasta_dir, identical_sequences.tsv) to outdir. expand=False skips the reverse lookup.
-    Raises ValueError if accessions_file holds no accessions, or fasta_dir is not a
-    folder."""
+    """Run phase 1 and write mags.tsv (and, with fasta_dir, identical_sequences.tsv) to
+    outdir. expand=False skips the reverse lookup."""
     LOG.info("")
     LOG.info("Phase 1: provenance of the genomes in ENA")
     accessions = [classify_accession(a) for a in read_accessions(accessions_file)]
@@ -259,10 +257,8 @@ def _phase1(client: EnaClient, accessions_file: str, outdir: str,
 
 
 def _phase2(clusters_file: str, outdir: str) -> None:
-    """Run phase 2: read mags.tsv from outdir and the gemsparcl clusters_file, then write
-    duplicates.tsv and organism_check_candidates.tsv, and update mags.tsv. Raises
-    ValueError if outdir has no mags.tsv, if the column names of mags.tsv are not the
-    ones expected, or if the clusters file has no genome_id or cluster column."""
+    """Run phase 2: read mags.tsv from outdir and the gemsparcl clusters_file, write
+    duplicates.tsv and organism_check_candidates.tsv, and update mags.tsv."""
     LOG.info("")
     LOG.info("Phase 2: compare gemsparcl clusters within source groups used by 2 or more "
              "studies")
@@ -270,22 +266,16 @@ def _phase2(clusters_file: str, outdir: str) -> None:
     if not os.path.exists(mags_path):
         raise ValueError("%s not found. Run phase 1 first (--accessions)." % mags_path)
 
-    # Read the phase 1 results back, and the studies in each source group.
     records = read_mags_tsv(mags_path)
     studies_by_group_id = studies_by_group(records)
 
-    # Give each genome its gemsparcl cluster. Only the genomes in mags.tsv are kept from
-    # the clusters file.
     genomes = {versioned(r) for r in records if r.genome_accession}
     attach_clusters(records, read_gemsparcl_clusters(clusters_file, genomes))
 
-    # In each source group with 2 or more studies, compare the clusters: set every
-    # genome's duplicate_status, and collect the duplicate groups.
     duplicates = assign_duplicates(records, studies_by_group_id)
     write_duplicates_tsv(os.path.join(outdir, "duplicates.tsv"), duplicates)
     write_mags_tsv(mags_path, records)
 
-    # Genomes in those groups that have no cluster, to run through gemsparcl query.
     candidates = build_organism_check_candidates(records, studies_by_group_id)
     _write_tsv(os.path.join(outdir, CANDIDATES_FILE), CANDIDATE_COLUMNS, candidates)
 

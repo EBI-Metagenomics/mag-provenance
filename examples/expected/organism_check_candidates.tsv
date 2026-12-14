@@ -1,4 +1,5 @@
 source_group_id	genome_accession	fasta_url
+sg_e892b8611c8c	GCA_001370815.1	https://www.ebi.ac.uk/ena/browser/api/fasta/GCA_001370815.1?download=true
 sg_e892b8611c8c	GCA_913047595.1	https://www.ebi.ac.uk/ena/browser/api/fasta/GCA_913047595.1?download=true
 sg_e892b8611c8c	GCA_913050405.1	https://www.ebi.ac.uk/ena/browser/api/fasta/GCA_913050405.1?download=true
 sg_e892b8611c8c	GCA_937897155.1	https://www.ebi.ac.uk/ena/browser/api/fasta/GCA_937897155.1?download=true

@@ -18,27 +18,10 @@ from .checksums import SEQ_DUPLICATE
 # Reading derived_from values (phase 1)
 # ---------------------------------------------------------------------------
 #
-# Each MAG has its own sample record in ENA. Its `related_sample_accession` field lists
-# the samples the MAG was made from, for example:
-#
-#     SAMEA2622837:derived_from;SAMEA2622733:derived_from
-#
-# Submitters fill this in by hand, so the accessions come in four types:
-#
-#   SAMEA2622837            a BioSample accession
-#   ERS492926               the same sample's ERS accession (SRS... or DRS... for
-#                           samples from NCBI or DDBJ). Every sample has both, and a
-#                           search for one does not find records that used the other,
-#                           so the script searches with both.
-#   ERR982800               a sequencing run instead of a sample. The script looks up
-#                           which sample the run belongs to.
-#   ERS9142775-ERS9142786   a range: all 12 samples from ERS9142775 to ERS9142786.
-#                           ENA's form for MAG samples (checklist ERC000047) allows
-#                           ranges of samples or of runs. Each one is traced. A range
-#                           longer than MAX_RANGE_SIZE is kept as written, as one
-#                           source sample.
-#
-# A MAG assembled from several samples lists all of them, in no fixed order.
+# A MAG sample's related_sample_accession field lists what the MAG was built from, e.g.
+# "SAMEA2622837:derived_from;SAMEA2622733:derived_from". Submitters write it by hand, so
+# a value can be a sample (SAMEA2622837, or its ERS accession ERS492926), a run
+# (ERR982800) or a range (ERS9142775-ERS9142786).
 
 PARENT_SAMPLE = "sample"
 PARENT_RUN = "run"
@@ -67,14 +50,9 @@ class ParentValue:
 
 
 def classify_parent(token: str) -> str:
-    """Return the type of one derived_from value:
-
-        SAMEA2622837, ERS492926   -> PARENT_SAMPLE
-        ERR982800                 -> PARENT_RUN         its sample is looked up later
-        ERS9142775-ERS9142786     -> PARENT_RANGE       expanded into samples or runs
-                                                       when traced
-        anything else             -> PARENT_UNPARSABLE
-    """
+    """Return the type of one derived_from value: SAMEA2622837 or ERS492926 ->
+    PARENT_SAMPLE, ERR982800 -> PARENT_RUN, ERS9142775-ERS9142786 -> PARENT_RANGE,
+    anything else -> PARENT_UNPARSABLE."""
     if RE_BIOSAMPLE.match(token) or RE_SECONDARY.match(token):
         return PARENT_SAMPLE
     if RE_RUN.match(token):
@@ -103,17 +81,13 @@ def expand_range(token: str) -> List[str]:
 
 
 def parse_related_field(value: Optional[str]) -> List[ParentValue]:
-    """Return the derived_from values of a related_sample_accession field.
+    """Return the derived_from values of a related_sample_accession field, in the order
+    written; other relations are skipped. A value that isn't an accession, such as
+    "missing", is kept as PARENT_UNPARSABLE, so the MAG is at best partly_traced.
 
         "SAMEA2622837:derived_from;SAMEA2622733:derived_from"
         -> [ParentValue("SAMEA2622837", PARENT_SAMPLE),
             ParentValue("SAMEA2622733", PARENT_SAMPLE)]
-
-    Entries with any other relation are skipped. Values keep the order they were written
-    in (fingerprint() sorts them later).
-
-    A value that isn't an accession, such as "missing", is kept as PARENT_UNPARSABLE,
-    so the MAG is never marked traced: at best it is partly_traced.
     """
     if not value:
         return []
@@ -134,24 +108,11 @@ def parse_related_field(value: Optional[str]) -> List[ParentValue]:
 # Tracing each MAG sample back to its source samples (phase 1)
 # ---------------------------------------------------------------------------
 #
-# The sequencing data is not stored under the MAG sample itself. The MAG sample's
-# derived_from field names the sample(s) the MAG was built from. The script follows
-# these links until it reaches a sample that has runs (the sequencing data): that sample
-# is a source sample. A link can also name a run directly; its sample is then the source
-# sample.
-#
-#   SAMEA112717052 (MAG sample) -> SAMEA3504092 (has run ERR982800)
-#   SAMEA112374585 (MAG sample) -> ERR982800 (a run of SAMEA3504092)
-#   Both MAGs have the source sample SAMEA3504092.
-#
-# A linked sample without runs is followed further back through its own derived_from.
-# A sample with runs ends the trace, even if it has a derived_from of its own, because
-# that link points to where the material came from (e.g. the host), not to more data.
-# When derived_from names several samples, each is followed, and the MAG gets all the
-# source samples they lead to.
-#
-# Each step looks up all MAG samples together (one search for runs, one for samples),
-# not one MAG at a time.
+# Follow derived_from from each MAG sample until a sample with runs: that is a source
+# sample. A sample with runs ends the trace, even if it has a derived_from of its own:
+# its runs are the sequencing data, and a link further back can only name where the
+# material came from. This includes the MAG sample itself: GCA_901458655 is filed under
+# SAMEA5534342, which has the run ERR3313661. Each step looks up all MAG samples together.
 
 SAMPLE_FIELDS = ["sample_accession", "secondary_sample_accession",
                  "related_sample_accession"]
@@ -165,17 +126,10 @@ MAX_TRACE_STEPS = 10
 
 @dataclass
 class TraceResult:
-    """What was found by tracing one MAG sample, e.g. SAMEA112717052:
-
-    source_samples  ["SAMEA3504092"]
-    search_keys     {"SAMEA3504092", "ERS811241"}: every accession of the source samples,
-                    and any range written in derived_from (e.g. ERS9142775-ERS9142786)
-    runs            ["ERR982800"]: the runs of the source samples
-    status          "traced": the source_sample_status
-
-    search_keys and runs are used only for the reverse lookup: finding other genomes
-    from the same source samples.
-    """
+    """What tracing found for one MAG sample, e.g. SAMEA112717052: source_samples
+    ["SAMEA3504092"], runs ["ERR982800"], status "traced". search_keys holds every
+    accession of the source samples and any range written in derived_from. search_keys
+    and runs are used by the reverse lookup."""
 
     source_samples: List[str] = field(default_factory=list)
     search_keys: Set[str] = field(default_factory=set)
@@ -191,11 +145,8 @@ def _both_forms(row: Row) -> List[str]:
 
 
 def _canonical_sample(row: Row, fallback: str = "") -> str:
-    """Return the one accession the script uses for this sample, so the same sample is
-    always written the same way: its BioSample accession (SAMEA2622837) if ENA gives one,
-    otherwise its ERS accession (ERS492926), otherwise fallback (the value as written in
-    derived_from).
-    """
+    """The one accession used for a sample: its BioSample accession (SAMEA2622837),
+    else its ERS accession (ERS492926), else fallback (as written in derived_from)."""
     biosample, secondary = _both_forms(row)
     return biosample or secondary or fallback
 
@@ -256,15 +207,9 @@ class _Trace:
                 self.result.runs.append(run)
 
     def enqueue(self, parent: ParentValue) -> None:
-        """Add one derived_from value of the MAG sample to the trace, according to its
-        type:
-
-            SAMEA3504092, ERR982800   a sample or run: looked up in the next step
-            ERS9142775-ERS9142786     a range: split into single samples (or runs),
-                                      and each one is looked up
-            missing                   not an accession: skipped, and the MAG's status
-                                      says why
-        """
+        """Add one derived_from value to the trace: a sample or run is looked up in the
+        next step, a range is split into its members, and a value that isn't an
+        accession is skipped (the status says why)."""
         if parent.parent_type == PARENT_RANGE:
             members = expand_range(parent.raw)
             if not members:
@@ -284,15 +229,9 @@ class _Trace:
             self.followed_link = True
 
     def finish(self) -> TraceResult:
-        """Set the status and return the result.
-
-        If at least one source sample was found, the status is traced, or partly_traced
-        if some other link could not be followed.
-
-        If none was found, the status gives the reason. When more than one reason
-        applies, the first of these is used: mag_sample_not_found, trace_too_long,
-        source_not_found, no_derived_from.
-        """
+        """Set the status: traced, or partly_traced if a link failed, when a source
+        sample was found; otherwise the first that applies of mag_sample_not_found,
+        trace_too_long, source_not_found, no_derived_from."""
         unfinished = bool(self.to_look_up)
         if self.result.source_samples:
             partial = self.saw_unparsable or self.saw_missing_parent or unfinished
@@ -310,27 +249,31 @@ class _Trace:
 
 def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
                          ) -> Dict[str, TraceResult]:
-    """Trace each MAG sample back to its source samples.
-
-    Returns {MAG sample: TraceResult}, with an entry for every MAG sample, including
-    those that could not be traced (their status says why).
-    """
+    """Trace each MAG sample back to its source samples. Returns {MAG sample:
+    TraceResult} for every MAG sample, traced or not."""
     wanted = _dedupe(s.strip() for s in mag_samples if s and s.strip())
     if not wanted:
         return {}
 
     traces = {sample: _Trace(sample) for sample in wanted}
 
-    # Fetch the ENA records of all MAG samples, up to 500 per request, and read their
-    # derived_from links.
+    # A MAG sample with runs is its own source sample; the others are traced through
+    # their derived_from links.
     index = _index_samples_by_either_form(
         client.search("sample", SAMPLE_FIELDS, accessions=wanted))
+    _, own_runs = _index_runs(client.search("read_run", READ_RUN_FIELDS, accessions=wanted))
     for mag_sample, trace in traces.items():
         row = index.get(mag_sample)
         if row is None:
             trace.mag_sample_missing = True
             continue
         trace.visited.update(form for form in _both_forms(row) if form)
+        runs = own_runs.get(mag_sample)
+        if runs:
+            trace.add_source(_canonical_sample(row, fallback=mag_sample),
+                             search_keys=_both_forms(row),
+                             runs=[r.get("run_accession", "").strip() for r in runs])
+            continue
         for parent in parse_related_field(row.get("related_sample_accession")):
             trace.enqueue(parent)
 
@@ -352,15 +295,13 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
                 if parent.parent_type == PARENT_RUN:
                     row = by_run.get(parent.raw)
                     if row is None or not _canonical_sample(row):
-                        # The link names a run that ENA's search doesn't find. A
-                        # run has no derived_from of its own, so this link can't be
-                        # followed further.
+                        # ENA's search doesn't find the run, and a run has no
+                        # derived_from to follow.
                         trace.saw_missing_parent = True
                         continue
-                    # Look up the run's sample in the next step. That also gives the
-                    # sample's other runs, which other MAGs may name instead: e.g.
-                    # SAMEA112376089 (MAG sample) names ERR1614694, one of the 8 runs of
-                    # SAMEA4427029 (source sample).
+                    # Look up the run's sample next, to get its other runs: other MAGs
+                    # may name another run (SAMEA112376089 names ERR1614694, one of the
+                    # 8 runs of SAMEA4427029).
                     trace.enqueue(ParentValue(_canonical_sample(row), PARENT_SAMPLE))
                     continue
                 rows = by_sample.get(parent.raw)
@@ -375,8 +316,7 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
 
         if not without_runs:
             continue
-        # Samples without runs: read their own derived_from links, to follow in the next
-        # step.
+        # Samples without runs: follow their own derived_from in the next step.
         parents = _index_samples_by_either_form(
             client.search("sample", SAMPLE_FIELDS, accessions=sorted(without_runs)))
         for token in sorted(without_runs):
@@ -415,23 +355,12 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
 # Reverse lookup: finding other genomes from the same source samples (phase 1)
 # ---------------------------------------------------------------------------
 #
-# Tracing goes back from a MAG to its source samples. The reverse lookup goes the other
-# way, from the source samples to every genome built from them, because the genomes
-# other studies built from them are usually not in the input list. ENA is searched for
-# every sample whose derived_from names a source sample. ENA matches only the exact
-# accession written, and submitters name the same sample in different ways, so each of
-# them is searched. For SAMEA2622837:
-#
-#   SAMEA2622837   its BioSample accession
-#   ERS492926      its ERS accession
-#   ERR599156      one of its runs
-#
-# A range in derived_from (e.g. ERS9142775-ERS9142786) is searched both as written and
-# through the samples in it.
-#
-# A sample found this way that has no MAG (e.g. a bin) becomes a search key in the next
-# step, because MAGs can name the bin instead of the source sample. This repeats for up
-# to MAX_TRACE_STEPS steps.
+# Find every genome built from the source samples, in two ways:
+# - samples whose derived_from names a source sample. ENA matches only the exact text,
+#   so every accession of it is searched (SAMEA2622837, ERS492926, or a run such as
+#   ERR599156), and a range as written. A sample found with no MAG (e.g. a bin) is
+#   searched from in the next step, because MAGs can name the bin instead.
+# - genomes filed directly under a source sample (e.g. PRJEB31848's under SAMEA5534342).
 
 def source_search_keys(trace_results: Iterable[TraceResult]) -> List[str]:
     """The accessions and runs of all source samples found, for the reverse lookup. This
@@ -461,13 +390,22 @@ def find_samples_derived_from(client: EnaClient, keys: List[str]) -> Dict[str, L
     return found
 
 
-def find_other_genomes(client: EnaClient, keys: List[str],
-                       known_samples: Iterable[str]) -> List[GenomeRecord]:
-    """The reverse lookup: search ENA for genomes built from the source samples, step by
-    step as described above. keys are the source samples' accessions and runs. The input
-    genomes' own samples (known_samples) are skipped."""
-    seen = set(known_samples)
+def find_other_genomes(client: EnaClient, keys: List[str], known_samples: Iterable[str],
+                       known_genomes: Iterable[str] = ()) -> List[GenomeRecord]:
+    """The reverse lookup: search ENA for genomes built from the source samples. keys
+    are the source samples' accessions and runs. The input genomes (known_genomes) are
+    not returned, and the search skips their samples (known_samples)."""
+    # Genomes filed directly under a source sample. Only GCAs are searched, because the
+    # ERZs there can be BAM files or gene tables (e.g. under SAMEA2620995).
+    source_samples = [key for key in keys if RE_BIOSAMPLE.match(key)]
+    known = set(known_genomes)
     genomes = []
+    for query in or_queries("sample_accession", source_samples, client.batch_size):
+        genomes.extend(g for g in _fetch_genomes(client, TYPE_GCA, query=query).values()
+                       if g.genome_accession not in known)
+    _label_non_mags(genomes)
+
+    seen = set(known_samples) | set(source_samples)
     for depth in range(1, MAX_TRACE_STEPS + 1):
         if not keys:
             break
@@ -491,8 +429,11 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
     samples with no MAG."""
     by_sample = {}
     for query in or_queries("sample_accession", samples, client.batch_size):
-        for accession_type in (TYPE_GCA, TYPE_ERZ):
-            for record in _fetch_genomes(client, accession_type, query=query).values():
+        # Only ERZs that are assemblies: an ERZ can also be a BAM file (ERZ829730) or a
+        # gene table (ERZ097063).
+        erz_query = '(%s) AND analysis_type="SEQUENCE_ASSEMBLY"' % query
+        for accession_type, type_query in ((TYPE_GCA, query), (TYPE_ERZ, erz_query)):
+            for record in _fetch_genomes(client, accession_type, query=type_query).values():
                 by_sample.setdefault(record.mag_sample, []).append(record)
 
     genomes, without_mag = [], []
@@ -518,36 +459,21 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
 # Genomes with exactly the same source samples form a source group. Only groups with
 # genomes from 2 or more studies can hold duplicates; phase 2 checks those.
 
-# Values of the duplicate_status column.
+# The values of the duplicate_status column, each with a short note. docs/output.md
+# explains them in full.
 # Set in phase 1:
-#   to_compare              its source group has genomes from 2 or more studies, so
-#                           phase 2 compares it
-#   single_study            all genomes in its source group are from one study, so it
-#                           isn't compared (e.g. several same-species bins from one
-#                           sample, deposited by one study)
-#   duplicate_sequence      another input genome has the same sequence and was kept for
-#                           the comparisons (sequence_check duplicate_kept), so this copy
-#                           isn't compared
-#   no_source_group         its source_sample_status isn't traced, so it has no source
-#                           group and can't be compared
-# Set in phase 2, which replaces every to_compare with one of these. The other phase 1
-# values stay.
-#   duplicate               a genome from another study in its source group is in the
-#                           same gemsparcl cluster
-#   not_duplicate           every genome from another study in its source group is in
-#                           another gemsparcl cluster
-#   other_study_no_cluster  no genome from another study is in its cluster, but at least
-#                           one of them isn't in the clusters file, so this genome could
-#                           still be a duplicate
-#   no_cluster              this genome isn't in the gemsparcl clusters file
-DUP_DUPLICATE = "duplicate"
-DUP_NOT_DUPLICATE = "not_duplicate"
-DUP_OTHER_STUDY_NO_CLUSTER = "other_study_no_cluster"
-DUP_NO_CLUSTER = "no_cluster"
-DUP_TO_COMPARE = "to_compare"
-DUP_SINGLE_STUDY = "single_study"
-DUP_NO_SOURCE_GROUP = "no_source_group"
-DUP_DUPLICATE_SEQUENCE = "duplicate_sequence"
+DUP_TO_COMPARE = "to_compare"                          # group used by 2 or more studies
+DUP_SINGLE_STUDY = "single_study"                      # group used by one study
+DUP_DUPLICATE_SEQUENCE = "duplicate_sequence"          # same sequence as the kept copy
+DUP_NO_SOURCE_GROUP = "no_source_group"                # not traced, so no source group
+# Set in phase 2, which replaces every to_compare:
+DUP_DUPLICATE = "duplicate"                            # same cluster as a genome from
+                                                       # another study
+DUP_NOT_DUPLICATE = "not_duplicate"                    # every other study's genome is in
+                                                       # another cluster
+DUP_OTHER_STUDY_NO_CLUSTER = "other_study_no_cluster"  # no match, but another study's
+                                                       # genome has no cluster
+DUP_NO_CLUSTER = "no_cluster"                          # not in the clusters file
 
 
 def _short_id(prefix: str, items: Iterable[str]) -> str:
@@ -557,14 +483,10 @@ def _short_id(prefix: str, items: Iterable[str]) -> str:
 
 
 def fingerprint(source_samples: Iterable[str]) -> str:
-    """Return the source group id, made from the sorted source samples, so the same
-    samples always give the same id:
-
-        ["SAMEA2622837", "SAMEA2622733"] -> sg_3bd7455b797d
-
-    Sorting matters because the same samples can be listed in either order, even within
-    one study: in PRJEB82487, SAMEA117322715 lists SAMEA2622837;SAMEA2622733 and
-    SAMEA117322723 lists SAMEA2622733;SAMEA2622837. Both get sg_3bd7455b797d."""
+    """The source group id, made from the sorted source samples:
+    ["SAMEA2622837", "SAMEA2622733"] -> sg_3bd7455b797d. Sorting matters because one
+    study can list the same samples in either order (SAMEA117322715 and SAMEA117322723
+    in PRJEB82487)."""
     return _short_id("sg_", sorted(set(sample for sample in source_samples if sample)))
 
 
@@ -595,10 +517,8 @@ def build_source_groups(records: List[GenomeRecord]) -> StudiesByGroup:
 
 
 def studies_by_group(records: Iterable[GenomeRecord]) -> StudiesByGroup:
-    """Return {source_group_id: set of study accessions} for records that have a group id.
-
-    Phase 2 uses this to rebuild the groups from mags.tsv.
-    """
+    """Return {source_group_id: set of study accessions} for genomes that have the same
+    source group. Phase 2 uses it to rebuild the groups from mags.tsv."""
     studies = {}
     for record in records:
         if not record.source_group_id:

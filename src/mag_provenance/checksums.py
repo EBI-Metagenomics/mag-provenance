@@ -12,25 +12,15 @@ from .input_genomes import GenomeRecord, STATUS_TRACED, split_version, versioned
 # Identical sequences (phase 1, step 1, with --fasta-dir)
 # ---------------------------------------------------------------------------
 #
-# Genomes with the same sequence are compared only once: one copy is kept for the source
-# groups and gemsparcl, and the other copies get duplicate_status duplicate_sequence.
-# Every copy is still traced, so its provenance is recorded.
-#
 # A genome's checksum is the MD5 of the sorted MD5s of its sequences (uppercased, without
 # whitespace), so headers, contig order, line length and case don't change it.
 
-# Values of the sequence_check column (empty if not checked: no --fasta-dir, an
-# invalid, not found, not_a_mag or repeated input, or a genome found by reverse lookup):
-#   unique          no other checked genome has the same sequence
-#   duplicate_kept  the copy kept for the comparisons (see identical_sequences.tsv)
-#   duplicate       another copy in the set; it gets duplicate_status duplicate_sequence
-#   no_fasta_file   no usable FASTA file: missing, another version, empty or unreadable
-# The sequence_md5 column holds each checked genome's checksum, for matching in later
-# runs.
-SEQ_UNIQUE = "unique"
-SEQ_DUPLICATE_KEPT = "duplicate_kept"
-SEQ_DUPLICATE = "duplicate"
-SEQ_NO_FASTA_FILE = "no_fasta_file"
+# The values of the sequence_check column, each with a short note. docs/output.md
+# explains them in full.
+SEQ_UNIQUE = "unique"                  # no other checked input genome has the same sequence
+SEQ_DUPLICATE_KEPT = "duplicate_kept"  # the copy kept for the comparisons
+SEQ_DUPLICATE = "duplicate"            # another copy: gets duplicate_sequence, not compared
+SEQ_NO_FASTA_FILE = "no_fasta_file"    # no usable FASTA file
 
 FASTA_EXTENSIONS = (".fa", ".fasta", ".fna", ".fsa")
 IDENTICAL_FILE = "identical_sequences.tsv"
@@ -61,9 +51,9 @@ def _accession_of_file(name: str) -> Optional[Tuple[str, str]]:
 def find_fasta_files(fasta_dir: str, records: List[GenomeRecord]
                      ) -> Tuple[List[Tuple[GenomeRecord, str]], List[str]]:
     """Find each record's FASTA file in fasta_dir by its name: GCA_937896655.1.fna.gz or
-    GCA_937896655.fna.gz for GCA_937896655 at version 1. A file named with another
-    version, such as GCA_937896655.2.fna.gz, is not used. Returns [(record, path)] and
-    the names of the files that hold another version of one of these genomes."""
+    GCA_937896655.fna.gz for GCA_937896655 at version 1; GCA_937896655.2.fna.gz is not
+    used. Returns [(record, path)], and the names of the files not used because they hold
+    another version."""
     files_by_accession = {}  # {accession: [(version, file name)]}
     for name in sorted(os.listdir(fasta_dir)):
         parsed = _accession_of_file(name)
@@ -138,11 +128,8 @@ def find_identical_sequences(records: List[GenomeRecord], fasta_dir: str) -> Ide
 
 
 def _kept_first(record: GenomeRecord) -> Tuple[bool, bool, bool, str]:
-    """The order in which the kept copy is chosen: a traced copy first (only traced
-    genomes get a source group), then a copy from EMG, then a GCA before an ERZ (a GCA is
-    shared with NCBI and DDBJ, and has a version), then the lowest accession
-    (GCA_937896655 before GCA_945214255: a fixed rule, so the same copy is kept in every
-    run)."""
+    """The order in which the kept copy is chosen (see more in docs/output.md). A GCA comes
+    before an ERZ because a GCA is shared with NCBI and DDBJ, and has a version."""
     return (record.source_sample_status != STATUS_TRACED,
             record.center_name != EBI_CENTER_NAME,
             not record.genome_accession.startswith("GCA_"),

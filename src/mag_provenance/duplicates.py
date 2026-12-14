@@ -119,16 +119,8 @@ class DuplicateGroup:
 
 
 def _compare_declared_runs(genomes: List[GenomeRecord]) -> str:
-    """Compare the runs the genomes list in ENA (their declared_runs), for the
-    declared_runs_match column of duplicates.tsv:
-
-        same       every genome lists runs, and the lists are the same
-        different  every genome lists runs, but the lists are not all the same
-        unknown    at least one genome lists no runs
-
-    The result is for information only: it doesn't decide whether genomes are
-    duplicates, because different runs of the same source sample count as the same
-    source data."""
+    """The declared_runs_match column of duplicates.tsv (see more in docs/output.md): same,
+    different or unknown."""
     run_sets = {frozenset(genome.declared_runs) for genome in genomes}
     if frozenset() in run_sets:
         return "unknown"

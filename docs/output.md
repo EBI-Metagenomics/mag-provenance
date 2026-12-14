@@ -51,7 +51,7 @@ Added by the script:
 
 | Value | |
 |---|---|
-| **`traced`** | every `derived_from` link led to a source sample |
+| **`traced`** | every `derived_from` link led to a source sample, or the genome's own sample has runs, which makes it the source sample |
 | `partly_traced` | some links led to source samples, but at least one didn't, so the genome gets no source group |
 | `mag_sample_not_found` | the genome's ENA record names no sample (for example, the reference genome GCA_000001405), or names one that ENA's search doesn't find (for example, the NCBI sample SAMN30429671) |
 | `no_derived_from` | the genome's sample has an empty `derived_from`, or one with no accession (for example, "missing") |

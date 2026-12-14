@@ -12,15 +12,10 @@ from typing import Dict, Iterable, Iterator, List, Optional
 from .common import LOG, _dedupe
 
 
-# What each type of value in a derived_from field looks like:
-#   RE_BIOSAMPLE   SAMEA2622837, SAMN39623922, SAMD00202456 (same pattern ENA uses)
-#   RE_SECONDARY   ERS492926, also SRS... and DRS...
-#   RE_RUN         ERR982800, also SRR... and DRR...
-#   RE_RANGE       ERS9142775-ERS9142786, SAMEA11496486-SAMEA11496497 or
-#                  ERR7625732-ERR7625754: the same prefix on both sides
-# The patterns are strict because these values are sent to ENA up to 500 per request,
-# and a single malformed one (e.g. SAMN3962392, which is SAMN39623922 with a digit
-# missing) makes ENA reject the whole request with HTTP 400.
+# Sample, run and range accessions: SAMEA2622837 (or SAMN..., SAMD...), ERS492926 (or
+# SRS..., DRS...), ERR982800 (or SRR..., DRR...), ERS9142775-ERS9142786. The patterns
+# are strict because up to 500 values go in one request, and one malformed value (e.g.
+# SAMN3962392, a digit short) makes ENA reject the whole request with HTTP 400.
 RE_BIOSAMPLE = re.compile(r"^(SAMEA?[0-9]{6,}|SAM[ND][0-9]{8})$")
 RE_SECONDARY = re.compile(r"^[EDS]RS[0-9]{6,}$")
 RE_RUN = re.compile(r"^[EDS]RR[0-9]{6,}$")
@@ -31,22 +26,17 @@ RE_RANGE = re.compile(r"^([EDS]R[SR]|SAMEA?|SAM[ND])([0-9]{6,})-\1([0-9]{6,})$")
 # Searching ENA (phase 1)
 # ---------------------------------------------------------------------------
 #
-# Every search is a POST to ENA_SEARCH_URL. A GET with hundreds of accessions makes the
-# URL too long, and ENA rejects it.
+# Every search is a POST: a GET with hundreds of accessions makes the URL too long.
 #
-# A request has failed when ENA returns an HTTP error, the connection fails, or the
-# answer contains "ERROR occurred" (ENA sometimes reports a temporary failure this way,
-# with HTTP 200). A failed request is retried. If it still fails, the run stops with
-# an error, so a failure is never read as "ENA found nothing" and reported as
-# "no duplicates".
+# A failed request (an HTTP error, a failed connection, or an answer containing "ERROR
+# occurred", which ENA sometimes sends with HTTP 200) is retried. If it still fails, the
+# run stops with an error, so a failure is never reported as "no duplicates".
 
 ENA_SEARCH_URL = "https://www.ebi.ac.uk/ena/portal/api/search"
 ENA_ERROR_MARKER = "ERROR occurred"
 
 # HTTP codes that mean the request itself is wrong, so it is not retried: 400 (e.g. an
-# ERZ accession sent to the assembly endpoint, or SAMEA... and ERS... in one request),
-# 404 (unknown endpoint), 414 (request too long). Other codes, such as 500 or 503, are
-# retried.
+# ERZ accession sent to the assembly endpoint), 404 and 414 (request too long).
 PERMANENT_HTTP_CODES = frozenset({400, 404, 414})
 
 # One row of an ENA answer: {field name: value}.
@@ -59,8 +49,8 @@ class EnaError(RuntimeError):
 
 def or_queries(field: str, values: List[str], batch_size: int, suffix: str = ""
                ) -> Iterator[str]:
-    """Search ENA for many values: one query per batch_size values, joined with OR.
-    suffix is added to each value:
+    """Build queries for many values: one query per batch_size values, joined with OR,
+    with suffix added to each value:
 
         or_queries("related_sample_accession", ["SAMEA2622837", "ERS492926"], 500,
                    suffix=":derived_from") ->
@@ -97,14 +87,9 @@ def _http_post(url: str, data: Dict[str, str], timeout: float) -> str:
 
 
 def split_accessions_by_form(accessions: Iterable[str]) -> List[List[str]]:
-    """Split accessions into the groups ENA accepts together in one request:
-
-        SAMEA2622837, SAMN39623922    BioSample accessions
-        ERS492926, SRS20266877        ERS accessions
-        everything else               e.g. GCA_937896655, ERR982800
-
-    A request with both SAMEA2622837 and ERS492926 in it gets HTTP 400.
-    """
+    """Split accessions into BioSample accessions (SAMEA2622837), ERS accessions
+    (ERS492926) and the rest (GCA_937896655, ERR982800), because a request with both
+    SAMEA2622837 and ERS492926 in it gets HTTP 400."""
     biosample, secondary, other = [], [], []
     for accession in accessions:
         if RE_BIOSAMPLE.match(accession):
@@ -121,8 +106,7 @@ class EnaClient:
 
     A failed request is tried up to 4 times, waiting 5, 10 and 15 seconds in between.
     With cache_dir, each answer is saved as <cache_dir>/<hash of the request>.tsv, and
-    the same request in a later run reads that file instead of asking ENA. request_count
-    and cache_hits are shown in the phase 1 summary.
+    a later run reads that file instead of asking ENA. Empty answers are not saved.
     """
 
     def __init__(self, cache_dir: Optional[str] = None, timeout: float = 180,
@@ -139,8 +123,8 @@ class EnaClient:
             os.makedirs(self.cache_dir, exist_ok=True)
 
     def _cache_path(self, payload: Dict[str, str]) -> Optional[str]:
-        """The cache file for this request, or None when there is no cache. Its name is the
-        SHA-256 of the request, so the same request always maps to the same file."""
+        """The cache file for this request (named by its SHA-256), or None without a
+        cache."""
         if not self.cache_dir:
             return None
         key = json.dumps(payload, sort_keys=True)
@@ -148,14 +132,16 @@ class EnaClient:
         return os.path.join(self.cache_dir, digest + ".tsv")
 
     def _post(self, payload: Dict[str, str]) -> str:
-        """Send one request and return ENA's answer as text. Reads the cache first if there
-        is one. Raises EnaError if the request is rejected or still fails after all
-        retries."""
+        """Return ENA's answer to one request, from the cache if it holds it. Raises
+        EnaError if the request is rejected or still fails after all retries."""
         path = self._cache_path(payload)
         if path and os.path.exists(path):
-            self.cache_hits += 1
             with open(path, "r", encoding="utf-8") as handle:
-                return handle.read()
+                text = handle.read()
+            # An empty answer saved by an older version of the script is asked again.
+            if self._parse_tsv(text):
+                self.cache_hits += 1
+                return text
 
         last_error = None
         for attempt in range(1, self.max_retries + 1):
@@ -168,10 +154,9 @@ class EnaClient:
                                 ENA_ERROR_MARKER, attempt, self.max_retries,
                                 payload.get("result"))
                 else:
-                    if path:
-                        # Write to <file>.part first, then rename it. If the job is
-                        # killed while writing, only the .part file is left, and the
-                        # next run asks ENA again instead of reading a half-written answer.
+                    if path and self._parse_tsv(text):
+                        # Write to a .part file, then rename it, so a job killed while
+                        # writing never leaves a half-written answer in the cache.
                         partial = path + ".part"
                         with open(partial, "w", encoding="utf-8") as handle:
                             handle.write(text)
@@ -187,8 +172,8 @@ class EnaClient:
                 LOG.warning("ENA HTTP %s, attempt %s/%s", exc.status_code, attempt,
                             self.max_retries)
             except (OSError, http.client.HTTPException) as exc:
-                # Network failures and timeouts. Anything else is a bug in this script and
-                # is raised straight away instead of being retried.
+                # Network failures and timeouts. Any other exception is a bug, and is
+                # not retried.
                 last_error = str(exc)
                 LOG.warning("ENA request failed, attempt %s/%s: %s", attempt,
                             self.max_retries, exc)
@@ -215,14 +200,13 @@ class EnaClient:
 
     def search(self, result: str, fields: List[str], query: Optional[str] = None,
                accessions: Optional[Iterable[str]] = None) -> List[Row]:
-        """Search one ENA result type (e.g. "assembly", "sample") and return every row as a
-        dict with the requested fields.
+        """Search one ENA result type (e.g. "sample") with a query (e.g.
+        'sample_accession="SAMEA2622837"') or a list of accessions, sent up to 500 per
+        request. Returns every row as {field: value}.
 
-        Give one of:
-          query       a search expression, e.g. 'sample_accession="SAMEA2622837"'
-          accessions  a list of accessions to fetch. Duplicates are removed, BioSample
-                      accessions (SAM...) and ERS accessions (ERS...) go in separate
-                      requests, and each request holds up to 500 accessions.
+        When ENA is struggling, it sometimes answers with an empty table instead of an
+        error (e.g. no run for SAMEA5534342, which has the run ERR3313661), so a list of
+        accessions that gets an empty answer is asked again once.
         """
         base = {
             "result": result,
@@ -238,7 +222,15 @@ class EnaClient:
                     payload = dict(base)
                     payload["includeAccessions"] = ",".join(
                         group[start:start + self.batch_size])
-                    rows.extend(self._parse_tsv(self._post(payload)))
+                    batch = self._parse_tsv(self._post(payload))
+                    if not batch:
+                        if self.retry_wait:
+                            time.sleep(self.retry_wait)
+                        batch = self._parse_tsv(self._post(payload))
+                        if batch:
+                            LOG.warning("ENA's answer was empty, and not when asked "
+                                        "again (result=%s)", result)
+                    rows.extend(batch)
             return rows
 
         payload = dict(base)

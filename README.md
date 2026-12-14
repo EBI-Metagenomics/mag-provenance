@@ -116,9 +116,9 @@ python3 mag_source_duplicates.py --accessions accessions.txt --fasta-dir fasta/ 
 
 The main result is `results/duplicates.tsv`, one row per group of duplicates.
 
-To try it first on a small real example, with no network access, see
-[examples/README.md](examples/README.md): three MAGs, their source sample in ENA, and 64
-genomes from 5 studies that fall into 5 duplicate groups.
+To try it first on a small real example, see [examples/README.md](examples/README.md):
+three MAGs, their source sample in ENA, and 65 genomes from 6 studies, of which 16 fall
+into 5 duplicate groups.
 
 ---
 
@@ -152,8 +152,9 @@ get `duplicate_sequence`, whichever study deposited each copy (see `sequence_che
 ## How it works
 
 The script runs in two phases. Phase 1 searches ENA; phase 2 reads `mags.tsv` from phase 1
-and a gemsparcl clusters file that you provide. Run the phases one after the other, or give both options to run
-them in one go. The script never runs gemsparcl and never downloads a genome.
+and a gemsparcl clusters file that you provide. Run the phases one after the other, or
+give both options to run them in one go. The script never runs gemsparcl and never
+downloads a genome.
 
 ### Phase 1: ENA (checks 1 and 2)
 
@@ -163,11 +164,16 @@ from its FASTA file. Genomes with the same checksum are compared only once in ph
 one copy is kept, and the other copies get `duplicate_sequence`. Every copy is still traced in
 step 2, so its provenance is recorded.
 
-**Step 2: trace each genome back to its source samples.** A MAG has its own sample in
-ENA, and that sample's `derived_from` field names what the MAG was built from. The script
-follows `derived_from` until it reaches a sample with runs: that is a source sample. For
-example, GCA_937896655 has the sample SAMEA14075323, whose `derived_from` names
-SAMEA2620995, a sample with runs. So the source sample of GCA_937896655 is SAMEA2620995.
+**Step 2: trace each genome back to its source samples.** Most MAGs have their own
+sample in ENA, with no runs, and that sample's `derived_from` field names what the MAG was
+built from. The script follows `derived_from` until it reaches a sample with runs: that
+is a source sample. For example, GCA_937896655 has the sample SAMEA14075323, whose
+`derived_from` names SAMEA2620995, a sample with runs. So the source sample of
+GCA_937896655 is SAMEA2620995.
+
+Some studies file their MAGs directly under the sample with the runs. That sample is then
+the MAG's source sample. For example, GCA_901458655 is filed under SAMEA5534342, which
+has the run ERR3313661, so its source sample is SAMEA5534342.
 
 - The trace can take several steps, such as MAG sample → bin sample → source sample. It
   stops after 10 steps: the genome gets `trace_too_long`, or `partly_traced` if other
@@ -182,10 +188,13 @@ Genomes with exactly the same source samples form a **source group**.
 source samples are usually not in the input list. So the script searches ENA for every sample
 whose `derived_from` names a source sample, by any of its accessions: SAMEA2620995, its
 ERS accession ERS490230, or one of its runs. A sample found this way that has no MAG,
-such as a bin, is searched from in the same way, up to 10 steps. Every genome found is
-traced like the input genomes, and joins a source group only if it has exactly the same
-source samples. Genomes found that aren't MAGs, by their ENA assembly type, are listed as
-`not_a_mag` and not traced.
+such as a bin, is searched from in the same way, up to 10 steps. Of the ERZ analyses
+under these samples, only assemblies are kept (`analysis_type` `SEQUENCE_ASSEMBLY`): an
+ERZ can also be a BAM file or a gene table. The script also searches for GCAs filed
+directly under a source sample, such as the MAGs of PRJEB31848 under SAMEA5534342.
+Every genome found is traced like the input genomes, and joins a source group only if it
+has exactly the same source samples. Genomes found that aren't MAGs, by their ENA
+assembly type, are listed as `not_a_mag` and not traced.
 
 At the end of phase 1, every genome in a source group used by 2 or more studies has
 `duplicate_status` `to_compare`.
@@ -331,21 +340,31 @@ left out.
 
   For now, genomes with an empty `assembly_type` are also counted as MAGs. Some isolates
   have it empty too (for example, GCA_000008125, Thermus thermophilus HB27), so they are
-  traced as well. Whether to keep counting them as MAGs is to be confirmed, or replaced by
+  traced as well. So are some assemblies of a whole metagenome: GCA_001370815, a 238 Mb
+  assembly of the Tara sample SAMEA2620995, is in the example's source group, with
+  `no_cluster`. Whether to keep counting them as MAGs is to be confirmed, or replaced by
   a better way to tell MAGs apart in ENA.
 - **Only input MAGs are checked for identical sequences.** The reverse lookup can find far
   more genomes than the input list, and hashing all their files would make every run much
-  longer, so the genomes it finds are not hashed. Nor are `not_a_mag` inputs, as this version is
-  for MAGs. An identical copy found by the reverse lookup is therefore compared in phase 2
+  longer, so the genomes it finds are not hashed. Nor are `not_a_mag` inputs, as this
+  version is for MAGs. An identical copy found by the reverse lookup is therefore compared in phase 2
   like any other genome, and can end up in the `gemsparcl query` list.
 - **A range in `derived_from`** (for example, ERS9142775-ERS9142786) is expanded into its
   samples or runs. A range of more than 1,000 accessions is kept as written, as one
   source sample, with a warning.
 - **A partly traced genome gets no source group.** At least one of its `derived_from`
   links didn't lead to a sample with runs: for example, the link names an accession that
-  ENA's search doesn't find, or is a value such as "missing". Its full set of source samples is therefore
-  unknown, so it can't be compared. The source samples that were found are still used in
+  ENA's search doesn't find, or is a value such as "missing". Its full set of source
+  samples is therefore unknown, so it can't be compared. The source samples that were found are still used in
   the reverse lookup.
+- **MAGs submitted through NCBI may have no `derived_from` link in ENA.** NCBI records
+  where a MAG came from as free text in its BioSample (for example, GCA_013044035), and
+  the script doesn't read free text. Such MAGs get `no_derived_from`, unless their own
+  sample holds the runs.
+- **ENA sometimes answers with an empty table when it is struggling**, instead of an
+  error. The script asks again once when a list of accessions gets an empty answer, and
+  never saves an empty answer in the cache. If the log shows ENA errors (for example,
+  `WARNING: ENA HTTP 504`) and the results look incomplete, run phase 1 again.
 - **Suppressed records are treated as not found.** ENA's search returns only public
   records. A suppressed genome in the input list gets `accession_not_found`, a suppressed
   MAG sample gives `mag_sample_not_found`, and a suppressed source sample gives
@@ -374,4 +393,5 @@ python3 -m unittest discover tests
 
 The tests fake ENA and use temporary files, so they need no network access and no FASTA
 folder. One test, `TestExample`, runs the example in [examples/](examples/README.md) on
-saved ENA answers and checks its output against `examples/expected/`.
+the ENA answers saved in `examples/ena_cache/`, and checks its output against
+`examples/expected/`.
