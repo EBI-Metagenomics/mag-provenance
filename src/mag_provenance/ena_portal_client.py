@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from typing import Dict, Iterable, Iterator, List, Optional
 
-from .common import LOG, _dedupe
+from .common import LOG, dedupe
 
 
 # Sample, run and range accessions: SAMEA2622837 (or SAMN..., SAMD...), ERS492926 (or
@@ -30,7 +30,8 @@ RE_RANGE = re.compile(r"^([EDS]R[SR]|SAMEA?|SAM[ND])([0-9]{6,})-\1([0-9]{6,})$")
 #
 # A failed request (an HTTP error, a failed connection, or an answer containing "ERROR
 # occurred", which ENA sometimes sends with HTTP 200) is retried. If it still fails, the
-# run stops with an error, so a failure is never reported as "no duplicates".
+# run stops with an error. An empty answer can't be told apart from "nothing found",
+# even when ENA sends it because it is struggling.
 
 ENA_SEARCH_URL = "https://www.ebi.ac.uk/ena/portal/api/search"
 ENA_ERROR_MARKER = "ERROR occurred"
@@ -217,7 +218,7 @@ class EnaClient:
 
         if accessions is not None:
             rows = []
-            for group in split_accessions_by_form(_dedupe(a for a in accessions if a)):
+            for group in split_accessions_by_form(dedupe(a for a in accessions if a)):
                 for start in range(0, len(group), self.batch_size):
                     payload = dict(base)
                     payload["includeAccessions"] = ",".join(

@@ -3,14 +3,15 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-from .common import LOG, _dedupe
+from .common import LOG, dedupe
 from .ena_portal_client import (EnaClient, RE_BIOSAMPLE, RE_RANGE, RE_RUN, RE_SECONDARY,
                                 Row, or_queries)
-from .input_genomes import (GenomeRecord, STATUS_MAG_SAMPLE_NOT_FOUND, STATUS_NOT_A_MAG,
+from .input_genomes import (ERZ_ASSEMBLY, GenomeRecord, STATUS_MAG_SAMPLE_NOT_FOUND,
+                            STATUS_NOT_A_MAG,
                             STATUS_NO_DERIVED_FROM, STATUS_PARTLY_TRACED,
                             STATUS_SOURCE_NOT_FOUND, STATUS_TRACED,
                             STATUS_TRACE_TOO_LONG, TYPE_ERZ, TYPE_GCA,
-                            _fetch_genomes, _label_non_mags)
+                            fetch_genomes, label_non_mags)
 from .checksums import SEQ_DUPLICATE
 
 
@@ -251,7 +252,7 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
                          ) -> Dict[str, TraceResult]:
     """Trace each MAG sample back to its source samples. Returns {MAG sample:
     TraceResult} for every MAG sample, traced or not."""
-    wanted = _dedupe(s.strip() for s in mag_samples if s and s.strip())
+    wanted = dedupe(s.strip() for s in mag_samples if s and s.strip())
     if not wanted:
         return {}
 
@@ -390,20 +391,31 @@ def find_samples_derived_from(client: EnaClient, keys: List[str]) -> Dict[str, L
     return found
 
 
+def _genome_searches(query: str) -> Tuple[Tuple[str, str], Tuple[str, str]]:
+    """Return the two searches for the genomes filed under the samples in query: one for
+    GCAs, and one for ERZs that hold an assembly."""
+    return ((TYPE_GCA, query),
+            (TYPE_ERZ, '(%s) AND analysis_type="%s"' % (query, ERZ_ASSEMBLY)))
+
+
 def find_other_genomes(client: EnaClient, keys: List[str], known_samples: Iterable[str],
                        known_genomes: Iterable[str] = ()) -> List[GenomeRecord]:
     """The reverse lookup: search ENA for genomes built from the source samples. keys
     are the source samples' accessions and runs. The input genomes (known_genomes) are
     not returned, and the search skips their samples (known_samples)."""
-    # Genomes filed directly under a source sample. Only GCAs are searched, because the
-    # ERZs there can be BAM files or gene tables (e.g. under SAMEA2620995).
+    # Genomes filed directly under a source sample: GCAs, and ERZs that hold an assembly
+    # (analysis_type SEQUENCE_ASSEMBLY). An ERZ is kept even when a GCA is filed there too:
+    # a source sample can hold genomes from several studies, so the GCA may be another
+    # genome.
     source_samples = [key for key in keys if RE_BIOSAMPLE.match(key)]
     known = set(known_genomes)
     genomes = []
     for query in or_queries("sample_accession", source_samples, client.batch_size):
-        genomes.extend(g for g in _fetch_genomes(client, TYPE_GCA, query=query).values()
-                       if g.genome_accession not in known)
-    _label_non_mags(genomes)
+        for accession_type, type_query in _genome_searches(query):
+            genomes.extend(g for g in fetch_genomes(client, accession_type,
+                                                    query=type_query).values()
+                           if g.genome_accession not in known)
+    label_non_mags(genomes)
 
     seen = set(known_samples) | set(source_samples)
     for depth in range(1, MAX_TRACE_STEPS + 1):
@@ -429,17 +441,14 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
     samples with no MAG."""
     by_sample = {}
     for query in or_queries("sample_accession", samples, client.batch_size):
-        # Only ERZs that are assemblies: an ERZ can also be a BAM file (ERZ829730) or a
-        # gene table (ERZ097063).
-        erz_query = '(%s) AND analysis_type="SEQUENCE_ASSEMBLY"' % query
-        for accession_type, type_query in ((TYPE_GCA, query), (TYPE_ERZ, erz_query)):
-            for record in _fetch_genomes(client, accession_type, query=type_query).values():
+        for accession_type, type_query in _genome_searches(query):
+            for record in fetch_genomes(client, accession_type, query=type_query).values():
                 by_sample.setdefault(record.mag_sample, []).append(record)
 
     genomes, without_mag = [], []
     for sample in samples:
         records = by_sample.get(sample, [])
-        _label_non_mags(records)
+        label_non_mags(records)
         mags = [r for r in records if r.source_sample_status != STATUS_NOT_A_MAG]
         # A MAG submitted as an ERZ analysis also has a GCA under the same sample (e.g.
         # ERZ21930820 and GCA_963687975 under SAMEA114724776), so ERZs are kept only
@@ -476,7 +485,7 @@ DUP_OTHER_STUDY_NO_CLUSTER = "other_study_no_cluster"  # no match, but another s
 DUP_NO_CLUSTER = "no_cluster"                          # not in the clusters file
 
 
-def _short_id(prefix: str, items: Iterable[str]) -> str:
+def short_id(prefix: str, items: Iterable[str]) -> str:
     """A short id that stays the same in every run: prefix plus 12 characters of a hash
     of items."""
     return prefix + hashlib.sha1("|".join(items).encode("utf-8")).hexdigest()[:12]
@@ -487,7 +496,7 @@ def fingerprint(source_samples: Iterable[str]) -> str:
     ["SAMEA2622837", "SAMEA2622733"] -> sg_3bd7455b797d. Sorting matters because one
     study can list the same samples in either order (SAMEA117322715 and SAMEA117322723
     in PRJEB82487)."""
-    return _short_id("sg_", sorted(set(sample for sample in source_samples if sample)))
+    return short_id("sg_", sorted(set(sample for sample in source_samples if sample)))
 
 
 # {source_group_id: the study accessions of its genomes}
@@ -511,7 +520,7 @@ def build_source_groups(records: List[GenomeRecord]) -> StudiesByGroup:
     studies_by_group_id = studies_by_group(records)
     for record in records:
         if record.source_group_id:
-            multi = _multi_study(studies_by_group_id, record.source_group_id)
+            multi = multi_study(studies_by_group_id, record.source_group_id)
             record.duplicate_status = DUP_TO_COMPARE if multi else DUP_SINGLE_STUDY
     return studies_by_group_id
 
@@ -529,6 +538,6 @@ def studies_by_group(records: Iterable[GenomeRecord]) -> StudiesByGroup:
     return studies
 
 
-def _multi_study(studies_by_group_id: StudiesByGroup, group_id: str) -> bool:
+def multi_study(studies_by_group_id: StudiesByGroup, group_id: str) -> bool:
     """True when the source group has genomes from 2 or more studies."""
     return len(studies_by_group_id.get(group_id, ())) >= 2

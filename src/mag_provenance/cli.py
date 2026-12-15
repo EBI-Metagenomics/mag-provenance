@@ -9,12 +9,12 @@ from collections import Counter
 from dataclasses import fields as dataclass_fields
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
-from .common import LOG, _join, _number, _write_tsv
+from .common import LOG, join, number, write_tsv
 from .ena_portal_client import EnaClient, EnaError
 from .input_genomes import (Accession, GenomeRecord,
                             STATUS_ACCESSION_NOT_FOUND, STATUS_INVALID,
                             STATUS_MAG_SAMPLE_NOT_FOUND, STATUS_NOT_A_MAG,
-                            STATUS_REPEATED_INPUT, STATUS_TRACED,
+                            STATUS_NOT_AN_ASSEMBLY, STATUS_REPEATED_INPUT, STATUS_TRACED,
                             classify_accession, lookup_genomes, split_version, versioned)
 from .checksums import (IDENTICAL_FILE, IdenticalSets, SEQ_DUPLICATE, SEQ_DUPLICATE_KEPT,
                         SEQ_NO_FASTA_FILE, SEQ_UNIQUE, choose_kept_copies,
@@ -22,7 +22,7 @@ from .checksums import (IDENTICAL_FILE, IdenticalSets, SEQ_DUPLICATE, SEQ_DUPLIC
 from .trace import (DUP_DUPLICATE, DUP_DUPLICATE_SEQUENCE, DUP_NOT_DUPLICATE,
                     DUP_NO_CLUSTER, DUP_NO_SOURCE_GROUP, DUP_OTHER_STUDY_NO_CLUSTER,
                     DUP_SINGLE_STUDY, DUP_TO_COMPARE, StudiesByGroup, TraceResult,
-                    _multi_study,
+                    multi_study,
                     build_source_groups, find_other_genomes, source_search_keys,
                     studies_by_group, trace_source_samples)
 from .duplicates import (CANDIDATES_FILE, CANDIDATE_COLUMNS, assign_duplicates,
@@ -55,7 +55,7 @@ def _to_cell(value: Union[str, List[str]]) -> str:
     """A list is written sorted and joined by commas:
     ["SAMEA2622837", "SAMEA2622733"] -> "SAMEA2622733,SAMEA2622837"."""
     if isinstance(value, list):
-        return _join(sorted(set(value)))
+        return join(sorted(set(value)))
     return value
 
 
@@ -75,7 +75,7 @@ def write_mags_tsv(path: str, records: Iterable[GenomeRecord]) -> None:
         cells = {name: _to_cell(getattr(record, name)) for name in MAGS_COLUMNS}
         cells["genome_accession"] = versioned(record)
         rows.append([cells[name] for name in MAGS_COLUMNS])
-    _write_tsv(path, MAGS_COLUMNS, rows)
+    write_tsv(path, MAGS_COLUMNS, rows)
 
 
 def read_mags_tsv(path: str) -> List[GenomeRecord]:
@@ -99,7 +99,7 @@ def read_mags_tsv(path: str) -> List[GenomeRecord]:
 
 def _log_row(label: str, count: int, note: str = "") -> None:
     """One line of the run summary: a label, a right-aligned count and an optional note."""
-    LOG.info("  %-36s %7s%s", label, _number(count), "  (%s)" % note if note else "")
+    LOG.info("  %-36s %7s%s", label, number(count), "  (%s)" % note if note else "")
 
 
 def _log_status_table(title: str, records: List[GenomeRecord],
@@ -112,14 +112,14 @@ def _log_status_table(title: str, records: List[GenomeRecord],
     LOG.info("")
     LOG.info(table, title, "input list", "reverse lookup")
     for status in statuses:
-        LOG.info(table, "  " + status, _number(inputs[status]), _number(found[status]))
-    LOG.info(table, "  total", _number(sum(inputs[s] for s in statuses)),
-             _number(sum(found[s] for s in statuses)))
+        LOG.info(table, "  " + status, number(inputs[status]), number(found[status]))
+    LOG.info(table, "  total", number(sum(inputs[s] for s in statuses)),
+             number(sum(found[s] for s in statuses)))
 
 
 # Inputs that can't be traced, so they are left out of the traced rate.
 UNTRACEABLE_STATUSES = (STATUS_INVALID, STATUS_ACCESSION_NOT_FOUND, STATUS_NOT_A_MAG,
-                        STATUS_REPEATED_INPUT)
+                        STATUS_NOT_AN_ASSEMBLY, STATUS_REPEATED_INPUT)
 
 
 def _log_sequence_check(inputs: List[GenomeRecord], fasta_checked: bool) -> None:
@@ -143,7 +143,7 @@ def log_phase1_summary(records: List[GenomeRecord], studies_by_group_id: Studies
     inputs = [r for r in records if r.input_accession]
     statuses = Counter(r.source_sample_status for r in inputs)
     traceable = sum(n for s, n in statuses.items() if s not in UNTRACEABLE_STATUSES)
-    left_out = ["%s %s" % (_number(n), s) for s, n in statuses.most_common()
+    left_out = ["%s %s" % (number(n), s) for s, n in statuses.most_common()
                 if s in UNTRACEABLE_STATUSES]
     rate = "%.1f%% of the inputs" % (
         100.0 * statuses[STATUS_TRACED] / traceable if traceable else 0.0)
@@ -161,9 +161,9 @@ def log_phase1_summary(records: List[GenomeRecord], studies_by_group_id: Studies
     _log_row("genomes found by reverse lookup", len(records) - len(inputs),
              "from the same source samples, not in the input list")
     _log_row("source groups", len(studies_by_group_id),
-             "%s used by 2 or more studies" % _number(multi))
+             "%s used by 2 or more studies" % number(multi))
     _log_row("ENA requests", client.request_count,
-             "%s answered from the cache" % _number(client.cache_hits))
+             "%s answered from the cache" % number(client.cache_hits))
     _log_status_table("duplicate_status after phase 1", records,
                       (DUP_TO_COMPARE, DUP_SINGLE_STUDY, DUP_DUPLICATE_SEQUENCE,
                        DUP_NO_SOURCE_GROUP))
@@ -195,7 +195,7 @@ def _apply_trace(record: GenomeRecord, trace_result: Optional[TraceResult]) -> N
 
 
 def run_pipeline(client: EnaClient, accessions: List[Accession],
-                 expand_enabled: bool = True, fasta_dir: Optional[str] = None
+                 fasta_dir: Optional[str] = None
                  ) -> Tuple[List[GenomeRecord], StudiesByGroup, Optional[IdenticalSets]]:
     """Phase 1: look up the input genomes in ENA, compare their sequences (with
     fasta_dir), trace them to their source samples, find the other genomes built from
@@ -220,7 +220,7 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
         choose_kept_copies(identical)
 
     all_records = list(inputs)
-    if expand_enabled and sources:
+    if sources:
         known = {r.mag_sample for r in inputs if r.mag_sample}
         found = find_other_genomes(client, source_search_keys(sources.values()), known,
                                    {r.genome_accession for r in inputs})
@@ -235,9 +235,9 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
 
 
 def _phase1(client: EnaClient, accessions_file: str, outdir: str,
-            fasta_dir: Optional[str] = None, expand: bool = True) -> None:
+            fasta_dir: Optional[str] = None) -> None:
     """Run phase 1 and write mags.tsv (and, with fasta_dir, identical_sequences.tsv) to
-    outdir. expand=False skips the reverse lookup."""
+    outdir."""
     LOG.info("")
     LOG.info("Phase 1: provenance of the genomes in ENA")
     accessions = [classify_accession(a) for a in read_accessions(accessions_file)]
@@ -247,7 +247,7 @@ def _phase1(client: EnaClient, accessions_file: str, outdir: str,
         raise ValueError("%s is not a folder" % fasta_dir)
 
     records, studies_by_group_id, identical = run_pipeline(
-        client, accessions, expand_enabled=expand, fasta_dir=fasta_dir)
+        client, accessions, fasta_dir=fasta_dir)
 
     write_mags_tsv(os.path.join(outdir, "mags.tsv"), records)
     if identical is not None:
@@ -266,35 +266,41 @@ def _phase2(clusters_file: str, outdir: str) -> None:
     if not os.path.exists(mags_path):
         raise ValueError("%s not found. Run phase 1 first (--accessions)." % mags_path)
 
+    # Read the phase 1 results back, and the studies in each source group.
     records = read_mags_tsv(mags_path)
     studies_by_group_id = studies_by_group(records)
 
+    # Give each genome its gemsparcl cluster. Only the genomes in mags.tsv are kept from
+    # the clusters file.
     genomes = {versioned(r) for r in records if r.genome_accession}
     attach_clusters(records, read_gemsparcl_clusters(clusters_file, genomes))
 
+    # In each source group with 2 or more studies, compare the clusters: set every
+    # genome's duplicate_status, and collect the duplicate groups.
     duplicates = assign_duplicates(records, studies_by_group_id)
     write_duplicates_tsv(os.path.join(outdir, "duplicates.tsv"), duplicates)
     write_mags_tsv(mags_path, records)
 
+    # Genomes in those groups that have no cluster, to run through gemsparcl query.
     candidates = build_organism_check_candidates(records, studies_by_group_id)
-    _write_tsv(os.path.join(outdir, CANDIDATES_FILE), CANDIDATE_COLUMNS, candidates)
+    write_tsv(os.path.join(outdir, CANDIDATES_FILE), CANDIDATE_COLUMNS, candidates)
 
     compared = [r for r in records
-                if _multi_study(studies_by_group_id, r.source_group_id)]
+                if multi_study(studies_by_group_id, r.source_group_id)]
     _log_status_table("duplicate_status", compared,
                       (DUP_DUPLICATE, DUP_NOT_DUPLICATE, DUP_OTHER_STUDY_NO_CLUSTER,
                        DUP_NO_CLUSTER))
     _log_row("duplicate groups", len(duplicates),
              "%s genomes, in duplicates.tsv"
-             % _number(sum(len(dup.genomes) for dup in duplicates)))
+             % number(sum(len(dup.genomes) for dup in duplicates)))
     _log_row("genomes for gemsparcl query", len(candidates),
              "the no_cluster ones, in %s" % CANDIDATES_FILE)
 
 
 HELP_DESCRIPTION = """\
 Find MAGs in ENA that were deposited more than once. Two genomes are duplicates when
-they come from the same source sample(s), are the same organism (same gemsparcl
-cluster) and were deposited by different studies.
+they come from the same source sample(s), are in the same gemsparcl cluster and were
+deposited by different studies.
 
 phases (give one option to run one phase, or both to run both in one go):
   1. --accessions          look each genome up in ENA, compare their sequences (with
@@ -347,16 +353,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "here (default: %(default)s)")
     parser.add_argument("--fasta-dir", metavar="DIR",
                         help="phase 1: compare the input genomes' FASTA files in this "
-                             "folder (named by accession, e.g. GCA_937896655.1.fna.gz); "
+                             "folder (named by accession and ENA's current version, e.g. "
+                             "GCA_937896655.1.fna.gz); "
                              "of genomes with identical sequences, only one is "
                              "compared further")
     parser.add_argument("--cache-dir", metavar="DIR",
                         help="keep ENA answers in this folder, so a rerun reuses them "
                              "instead of asking ENA again")
-    parser.add_argument("--no-expand", action="store_true",
-                        help="skip the reverse lookup (finding other genomes from the "
-                             "same source samples); only the input genomes are compared "
-                             "(finds far fewer duplicates)")
     return parser
 
 
@@ -416,7 +419,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             raise ValueError("%s not found" % args.gemsparcl_clusters)
         if args.accessions:
             _phase1(EnaClient(cache_dir=args.cache_dir), args.accessions, args.outdir,
-                    fasta_dir=args.fasta_dir, expand=not args.no_expand)
+                    fasta_dir=args.fasta_dir)
         if args.gemsparcl_clusters:
             _phase2(args.gemsparcl_clusters, args.outdir)
         LOG.info("")

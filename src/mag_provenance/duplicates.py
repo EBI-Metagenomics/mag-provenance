@@ -2,18 +2,19 @@ import csv
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Set, Tuple
 
-from .common import LOG, _join, _number, _write_tsv
+from .common import LOG, join, number, write_tsv
 from .input_genomes import GenomeRecord, split_version, versioned
 from .trace import (DUP_DUPLICATE, DUP_NOT_DUPLICATE, DUP_NO_CLUSTER,
-                    DUP_OTHER_STUDY_NO_CLUSTER, StudiesByGroup, _multi_study, _short_id)
+                    DUP_OTHER_STUDY_NO_CLUSTER, StudiesByGroup, multi_study, short_id)
 
 
 # ---------------------------------------------------------------------------
 # Reading the gemsparcl clusters (phase 2)
 # ---------------------------------------------------------------------------
 #
-# gemsparcl assigns genomes of the same organism to the same cluster. The script reads
-# the *_clusters.csv of a `gemsparcl cluster` run; it never runs gemsparcl itself.
+# gemsparcl assigns genomes of the same species/close relatives to the same cluster. The
+# script reads the *_clusters.csv of a `gemsparcl cluster` run; it never runs gemsparcl
+# itself.
 
 ENA_FASTA_URL = "https://www.ebi.ac.uk/ena/browser/api/fasta/%s?download=true"
 
@@ -21,11 +22,11 @@ ENA_FASTA_URL = "https://www.ebi.ac.uk/ena/browser/api/fasta/%s?download=true"
 def read_gemsparcl_clusters(path: str, genomes: Set[str]) -> Dict[str, str]:
     """Read a gemsparcl *_clusters.csv and return {genome accession: cluster}, only for
     the given genomes (e.g. GCA_937896655.1), as the file can hold millions of rows. An
-    accession without a version (GCA_937896655) matches the genome's version in
-    mags.tsv, with a warning."""
+    accession must carry the genome's version: GCA_937896655 doesn't match
+    GCA_937896655.1, because gemsparcl may have clustered another version of the genome."""
     by_unversioned = {split_version(genome)[0]: genome for genome in genomes}
     assignments = {}
-    matched_without_version = set()
+    found_without_version = set()
     with open(path, newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         columns = {name.lower(): name for name in (reader.fieldnames or ())}
@@ -45,14 +46,15 @@ def read_gemsparcl_clusters(path: str, genomes: Set[str]) -> Dict[str, str]:
                 continue
             if genome in genomes:
                 assignments[genome] = cluster
-                matched_without_version.discard(genome)
-            elif genome in by_unversioned and by_unversioned[genome] not in assignments:
-                assignments[by_unversioned[genome]] = cluster
-                matched_without_version.add(by_unversioned[genome])
-    if matched_without_version:
-        LOG.warning("%s genome(s) were matched without a version: %s has accessions "
-                    "such as GCA_937896655 instead of GCA_937896655.1",
-                    _number(len(matched_without_version)), path)
+            elif genome in by_unversioned:
+                found_without_version.add(by_unversioned[genome])
+    found_without_version -= set(assignments)
+    if found_without_version:
+        LOG.warning("%s genome(s) are in %s only without a version (e.g. %s instead of "
+                    "%s), so they get no cluster; gemsparcl must be run on files named "
+                    "with the version", number(len(found_without_version)), path,
+                    split_version(min(found_without_version))[0],
+                    min(found_without_version))
     return assignments
 
 
@@ -75,11 +77,13 @@ def _fasta_url(record: GenomeRecord) -> str:
 def build_organism_check_candidates(records: List[GenomeRecord],
                                     studies_by_group_id: StudiesByGroup
                                     ) -> List[Tuple[str, str, str]]:
-    """Genomes in source groups with 2 or more studies that have no gemsparcl cluster
-    yet, each with a download link, so they can be run through gemsparcl query."""
+    """List the genomes to run through gemsparcl query: those that aren't in the clusters
+    file (no_cluster) and are in a source group used by 2 or more studies. Returns one
+    row per genome for organism_check_candidates.tsv: its source group, its accession
+    and a link to download its FASTA file."""
     candidates = []
     for record in sorted(records, key=lambda r: (r.source_group_id, r.genome_accession)):
-        if not _multi_study(studies_by_group_id, record.source_group_id):
+        if not multi_study(studies_by_group_id, record.source_group_id):
             continue
         if record.gemsparcl_cluster:
             continue
@@ -97,7 +101,7 @@ CANDIDATE_COLUMNS = ["source_group_id", "genome_accession", "fasta_url"]
 # ---------------------------------------------------------------------------
 #
 # Genomes are duplicates when they have the same source samples (same source group), are
-# the same organism (same gemsparcl cluster) and were deposited by 2 or more studies.
+# in the same gemsparcl cluster and were deposited by 2 or more studies.
 
 DUPLICATES_COLUMNS = [
     "duplicate_id", "source_group_id", "gemsparcl_cluster", "n_genomes", "n_studies",
@@ -152,7 +156,7 @@ def assign_duplicates(records: List[GenomeRecord], studies_by_group_id: StudiesB
     return the duplicate groups."""
     members_by_group = {}
     for record in records:
-        if _multi_study(studies_by_group_id, record.source_group_id):
+        if multi_study(studies_by_group_id, record.source_group_id):
             members_by_group.setdefault(record.source_group_id, []).append(record)
 
     duplicates = []
@@ -170,7 +174,7 @@ def assign_duplicates(records: List[GenomeRecord], studies_by_group_id: StudiesB
                 continue
             duplicates.append(DuplicateGroup(
                 # From the unversioned accessions, so a new version keeps the same id.
-                duplicate_id=_short_id("dup_", sorted(r.genome_accession for r in same)),
+                duplicate_id=short_id("dup_", sorted(r.genome_accession for r in same)),
                 source_group_id=group_id,
                 gemsparcl_cluster=gemsparcl_cluster,
                 genomes=sorted(versioned(r) for r in same),
@@ -183,8 +187,8 @@ def assign_duplicates(records: List[GenomeRecord], studies_by_group_id: StudiesB
 
 def write_duplicates_tsv(path: str, duplicates: List[DuplicateGroup]) -> None:
     """Write duplicates.tsv: one row per duplicate group."""
-    _write_tsv(path, DUPLICATES_COLUMNS, [
+    write_tsv(path, DUPLICATES_COLUMNS, [
         [dup.duplicate_id, dup.source_group_id, dup.gemsparcl_cluster,
          str(len(dup.genomes)), str(len(dup.studies)), dup.declared_runs_match,
-         _join(dup.genomes), _join(dup.studies), _join(dup.center_names)]
+         join(dup.genomes), join(dup.studies), join(dup.center_names)]
         for dup in sorted(duplicates, key=lambda d: d.duplicate_id)])

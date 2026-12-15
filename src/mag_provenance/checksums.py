@@ -4,7 +4,7 @@ import os
 import zlib
 from typing import Dict, Iterator, List, Optional, Tuple
 
-from .common import LOG, _dedupe, _join, _number, _write_tsv
+from .common import LOG, dedupe, join, number, write_tsv
 from .input_genomes import GenomeRecord, STATUS_TRACED, split_version, versioned
 
 
@@ -33,7 +33,7 @@ EBI_CENTER_NAME = "EMG"
 IdenticalSets = Dict[str, List[GenomeRecord]]
 
 
-def _accession_of_file(name: str) -> Optional[Tuple[str, str]]:
+def accession_of_file(name: str) -> Optional[Tuple[str, str]]:
     """Read the accession from a FASTA file name:
 
         GCA_937896655.1.fna.gz  -> ("GCA_937896655", "1")
@@ -50,25 +50,25 @@ def _accession_of_file(name: str) -> Optional[Tuple[str, str]]:
 
 def find_fasta_files(fasta_dir: str, records: List[GenomeRecord]
                      ) -> Tuple[List[Tuple[GenomeRecord, str]], List[str]]:
-    """Find each record's FASTA file in fasta_dir by its name: GCA_937896655.1.fna.gz or
-    GCA_937896655.fna.gz for GCA_937896655 at version 1; GCA_937896655.2.fna.gz is not
-    used. Returns [(record, path)], and the names of the files not used because they hold
-    another version."""
+    """Find each genome's FASTA file in fasta_dir by its name, which must carry the
+    genome's current version in ENA: for GCA_937896655 at version 1, only
+    GCA_937896655.1.fna.gz is used, not GCA_937896655.fna.gz or GCA_937896655.2.fna.gz.
+    A name without a version could hold an older version of the genome. An ERZ has no
+    version, so ERZ21930820.fa is used. Returns the genomes found, each with the path of
+    its file, and the names of the files of these genomes that were not used."""
     files_by_accession = {}  # {accession: [(version, file name)]}
     for name in sorted(os.listdir(fasta_dir)):
-        parsed = _accession_of_file(name)
+        parsed = accession_of_file(name)
         if parsed:
             files_by_accession.setdefault(parsed[0], []).append((parsed[1], name))
-    found, other_version = [], []
+    found, not_used = [], []
     for record in records:
         files = files_by_accession.get(record.genome_accession, [])
-        usable = [name for version, name in files
-                  if not version or not record.version or version == record.version]
+        usable = [name for version, name in files if version == record.version]
         if usable:
             found.append((record, os.path.join(fasta_dir, usable[0])))
-        else:
-            other_version.extend(name for _, name in files)
-    return found, other_version
+        not_used.extend(name for version, name in files if version != record.version)
+    return found, not_used
 
 
 def _read_fasta_sequences(path: str) -> Iterator[str]:
@@ -102,11 +102,13 @@ def find_identical_sequences(records: List[GenomeRecord], fasta_dir: str) -> Ide
     """Record each input MAG's checksum in sequence_md5, and set sequence_check to unique
     or no_fasta_file. Returns the sets of identical genomes as {checksum: genomes};
     choose_kept_copies() picks the kept copy after tracing."""
-    files, other_version = find_fasta_files(fasta_dir, records)
-    if other_version:
-        LOG.warning("%s FASTA file(s) in %s hold another version of the genome than ENA's "
-                    "current one and were not used, e.g. %s",
-                    _number(len(other_version)), fasta_dir, other_version[0])
+    files, not_used = find_fasta_files(fasta_dir, records)
+    if not_used:
+        LOG.warning("%s FASTA file(s) in %s are not named with the genome's current "
+                    "version in ENA and were not used, e.g. %s (all are listed in the log)",
+                    number(len(not_used)), fasta_dir, not_used[0])
+        for name in not_used:
+            LOG.debug("FASTA file not used, not named with the current version: %s", name)
     for record in records:
         record.sequence_check = SEQ_NO_FASTA_FILE
     by_checksum = {}
@@ -129,7 +131,7 @@ def find_identical_sequences(records: List[GenomeRecord], fasta_dir: str) -> Ide
 
 def _kept_first(record: GenomeRecord) -> Tuple[bool, bool, bool, str]:
     """The order in which the kept copy is chosen (see more in docs/output.md). A GCA comes
-    before an ERZ because a GCA is shared with NCBI and DDBJ, and has a version."""
+    before an ERZ because a GCA has a version."""
     return (record.source_sample_status != STATUS_TRACED,
             record.center_name != EBI_CENTER_NAME,
             not record.genome_accession.startswith("GCA_"),
@@ -152,6 +154,6 @@ def write_identical_sequences_tsv(path: str, sets: IdenticalSets) -> None:
     rows = []
     for checksum, same in sorted(sets.items(), key=lambda item: versioned(item[1][0])):
         rows.append([checksum, versioned(same[0]), str(len(same)),
-                     _join(versioned(r) for r in same),
-                     _join(_dedupe(r.study_accession for r in same if r.study_accession))])
-    _write_tsv(path, IDENTICAL_COLUMNS, rows)
+                     join(versioned(r) for r in same),
+                     join(dedupe(r.study_accession for r in same if r.study_accession))])
+    write_tsv(path, IDENTICAL_COLUMNS, rows)

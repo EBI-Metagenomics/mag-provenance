@@ -2,18 +2,18 @@
 
 Finds MAGs in ENA that were built more than once from the same sequencing data.
 
-**The problem.** Reads in ENA are public, so another study can download the reads behind
-a MAG, assemble and bin them again, and deposit the new genomes under its own study. ENA
-then holds two or more genomes of the same organism, built from the same data. The copies
-can be identical, or slightly different because each study assembled the reads its own
-way.
+**The problem.** Another study can download the reads behind a MAG, assemble and bin them
+again, and deposit the new genomes under its own study. ENA then holds two or more genomes
+of the same organism, built from the same data. The copies can be identical, or slightly
+different because each study assembled the reads its own way.
 
 **What the tool does.** Given a list of genome accessions, `mag_source_duplicates.py`:
 1. traces each genome back through ENA to the samples its reads came from (its source
    samples), and finds genomes from other studies built from the same samples;
 2. reads the clusters made by [gemsparcl](https://github.com/johannahelene/gemsparcl),
-   a tool that groups genomes into species-level clusters, to check whether those
-   genomes are the same organism.
+   a tool that puts genomes with at least 98% average nucleotide identity (ANI,
+   gemsparcl's default) in the same cluster, to check whether those genomes are similar
+   enough to be the same species or close relatives.
 
 Genomes with the same source samples, deposited by different studies, in the same
 gemsparcl cluster are reported as duplicates. With `--fasta-dir`, the tool also finds
@@ -42,11 +42,10 @@ The output of `python3 mag_source_duplicates.py --help`:
 ```
 usage: mag_source_duplicates.py [-h] [--accessions FILE] [--gemsparcl-clusters FILE]
                                 [--outdir DIR] [--fasta-dir DIR] [--cache-dir DIR]
-                                [--no-expand]
 
 Find MAGs in ENA that were deposited more than once. Two genomes are duplicates when
-they come from the same source sample(s), are the same organism (same gemsparcl
-cluster) and were deposited by different studies.
+they come from the same source sample(s), are in the same gemsparcl cluster and were
+deposited by different studies.
 
 phases (give one option to run one phase, or both to run both in one go):
   1. --accessions          look each genome up in ENA, compare their sequences (with
@@ -64,14 +63,11 @@ optional arguments:
   --outdir DIR               folder for the output files; phase 2 reads mags.tsv from here
                              (default: results)
   --fasta-dir DIR            phase 1: compare the input genomes' FASTA files in this
-                             folder (named by accession, e.g. GCA_937896655.1.fna.gz); of
-                             genomes with identical sequences, only one is compared
-                             further
+                             folder (named by accession and ENA's current version, e.g.
+                             GCA_937896655.1.fna.gz); of genomes with identical sequences,
+                             only one is compared further
   --cache-dir DIR            keep ENA answers in this folder, so a rerun reuses them
                              instead of asking ENA again
-  --no-expand                skip the reverse lookup (finding other genomes from the same
-                             source samples); only the input genomes are compared (finds
-                             far fewer duplicates)
 
 examples:
   # phase 1, then phase 2
@@ -181,6 +177,10 @@ has the run ERR3313661, so its source sample is SAMEA5534342.
 - When `derived_from` names a run, the run's sample is the source sample.
 - When `derived_from` names several samples (a co-assembly), each one is followed, so a
   genome can have several source samples.
+- When `derived_from` names a range (for example, ERS9142775-ERS9142786), each sample or
+  run in it is followed. A range of more than 1,000 accessions is kept as written, as one
+  source sample, with a warning, so that a typo such as ERS9142775-ERS9942786 can't send
+  thousands of searches to ENA.
 
 Genomes with exactly the same source samples form a **source group**.
 
@@ -188,10 +188,10 @@ Genomes with exactly the same source samples form a **source group**.
 source samples are usually not in the input list. So the script searches ENA for every sample
 whose `derived_from` names a source sample, by any of its accessions: SAMEA2620995, its
 ERS accession ERS490230, or one of its runs. A sample found this way that has no MAG,
-such as a bin, is searched from in the same way, up to 10 steps. Of the ERZ analyses
-under these samples, only assemblies are kept (`analysis_type` `SEQUENCE_ASSEMBLY`): an
-ERZ can also be a BAM file or a gene table. The script also searches for GCAs filed
-directly under a source sample, such as the MAGs of PRJEB31848 under SAMEA5534342.
+such as a bin, is searched from in the same way, up to 10 steps. The script also
+searches for genomes filed directly under a source sample, such as the MAGs of PRJEB31848
+under SAMEA5534342. In both searches, an ERZ is kept only if it holds an assembly
+(`analysis_type` `SEQUENCE_ASSEMBLY`), not a BAM file or a gene table.
 Every genome found is traced like the input genomes, and joins a source group only if it
 has exactly the same source samples. Genomes found that aren't MAGs, by their ENA
 assembly type, are listed as `not_a_mag` and not traced.
@@ -230,30 +230,33 @@ CALYNH010000000      # a WGS set; replaced by its GCA, GCA_945214255
 
 Three kinds of accession are accepted: `GCA_` assemblies, `ERZ` analyses and WGS sets.
 Anything else, such as `GCF_000001405`, gets `invalid_accession` and doesn't stop the run.
-An NCBI `assembly_summary` file can be used as it is: its header lines start with `#`, and
-only its first column, the accession, is read.
 
 ### The FASTA folder (for `--fasta-dir`)
 
 Only needed to find genomes with the same sequence. A folder with one FASTA file per
-genome, either plain or gzipped (`.gz`), named by the genome's accession:
+genome, either plain or gzipped (`.gz`), named by the genome's accession and its current
+version in ENA:
 
 ```
 fasta/
     GCA_937896655.1.fna.gz
-    GCA_945214255.fasta.gz
+    GCA_945214255.1.fasta.gz
     ERZ21930820.fa
 ```
 
-Files are matched to genomes by name: the accession, an optional version, then `.fa`,
-`.fasta`, `.fna` or `.fsa`, optionally followed by `.gz`. For GCA_937896655, whose current
-version in ENA is 1:
+Files are matched to genomes by name: the accession, the version, then `.fa`, `.fasta`,
+`.fna` or `.fsa`, optionally followed by `.gz`. The version must be the genome's current
+version in ENA, the one the script uses everywhere else. An ERZ has no version, so its file
+is named by the accession only. For GCA_937896655, whose current version in ENA is 1:
 
 | File | Used? |
 |---|---|
 | `GCA_937896655.1.fna.gz` | yes |
-| `GCA_937896655.fasta.gz` | yes: a name without a version matches whatever version is current in ENA, so the folder should be recent |
-| `GCA_937896655.2.fna.gz` | no: another version; a warning names it |
+| `GCA_937896655.fasta.gz` | no: without a version, the file could hold an older version of the genome |
+| `GCA_937896655.2.fna.gz` | no: another version |
+
+A warning counts the input genomes' files that were not used, and the log lists them. A
+genome whose file isn't used gets `no_fasta_file`.
 
 A WGS set input is matched by its GCA. Other files in the folder are ignored. The
 checksum doesn't depend on FASTA headers, contig order, line length or upper and lower
@@ -265,9 +268,6 @@ To download a GCA's FASTA file from ENA, gzipped:
 curl -s -L -o fasta/GCA_937896655.1.fasta.gz \
     "https://www.ebi.ac.uk/ena/browser/api/fasta/GCA_937896655.1?download=true&gzip=true"
 ```
-
-ENA's FASTA download doesn't work for ERZ analyses; their files are at the address in
-the analysis's `generated_ftp` field (or `submitted_ftp` when that is empty).
 
 ### The gemsparcl clusters file (for `--gemsparcl-clusters`)
 
@@ -285,6 +285,12 @@ GCA_937896655.1,683
 GCA_945214255.1,1728
 ERZ21930820,2537
 ```
+
+A `genome_id` must carry the genome's version in `mags.tsv`: `GCA_937896655.1` matches
+only `GCA_937896655.1`. An accession without a version, such as `GCA_937896655`, isn't
+matched, because gemsparcl may have clustered another version of the genome. The genome
+then gets no cluster, and a warning gives the number of genomes left without a cluster
+this way. So run gemsparcl on FASTA files named with their version.
 
 gemsparcl groups genomes of the same organism into the same cluster. A genome that isn't
 in the file gets no cluster. Phase 2 also reads `mags.tsv` from `--outdir`, written by phase 1.
@@ -325,8 +331,8 @@ For example, the phase 2 counts of a run on 1,000 genomes:
 ```
 
 The traced percentage leaves out inputs that can't be traced at all (`not_a_mag`,
-`repeated_input`, `accession_not_found`, `invalid_accession`), and names how many were
-left out.
+`not_an_assembly`, `repeated_input`, `accession_not_found`, `invalid_accession`), and names
+how many were left out.
 
 ---
 
@@ -349,9 +355,6 @@ left out.
   longer, so the genomes it finds are not hashed. Nor are `not_a_mag` inputs, as this
   version is for MAGs. An identical copy found by the reverse lookup is therefore compared in phase 2
   like any other genome, and can end up in the `gemsparcl query` list.
-- **A range in `derived_from`** (for example, ERS9142775-ERS9142786) is expanded into its
-  samples or runs. A range of more than 1,000 accessions is kept as written, as one
-  source sample, with a warning.
 - **A partly traced genome gets no source group.** At least one of its `derived_from`
   links didn't lead to a sample with runs: for example, the link names an accession that
   ENA's search doesn't find, or is a value such as "missing". Its full set of source
@@ -371,13 +374,10 @@ left out.
   `source_not_found` (or `partly_traced` if other links found source samples). For
   example, ERS950426 is suppressed, and samples such as SAMEA120143188 name it in
   `derived_from`. The reverse lookup doesn't find suppressed genomes.
-- **A MAG that has both an ERZ analysis and a GCA** under the same sample, such as
-  ERZ21930820 and GCA_963687975, is reported once by the reverse lookup, as the GCA.
-- **Accessions without a version in the clusters file.** Phase 2 matches each genome
-  accession in the clusters file (column `genome_id`) with its version: `GCA_937896655.1`
-  matches only `GCA_937896655.1`. If the clusters file has accessions without a version,
-  `GCA_937896655` matches the version in `mags.tsv`, and a warning gives the number of
-  genomes matched this way.
+- **A MAG can have both an ERZ and a GCA** under the same sample, with the same sequence.
+  Under a MAG sample, the reverse lookup reports only the GCA. Under a source sample, it
+  reports both, because a GCA there may be another study's genome. The two rows are from
+  the same study, so they are never reported as duplicates of each other.
 - **Run phase 1 again after updating the script.** Phase 2 reads the `mags.tsv` that
   phase 1 wrote. If that file comes from an older version of the script with other
   columns, phase 2 stops with an error. If the columns are the same but a status was

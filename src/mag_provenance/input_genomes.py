@@ -81,9 +81,14 @@ STATUS_NO_DERIVED_FROM = "no_derived_from"            # derived_from names no ac
 STATUS_SOURCE_NOT_FOUND = "source_not_found"          # no sample with runs behind the links
 STATUS_TRACE_TOO_LONG = "trace_too_long"              # no sample with runs within 10 steps
 STATUS_NOT_A_MAG = "not_a_mag"                        # ENA's assembly_type says not a MAG
+STATUS_NOT_AN_ASSEMBLY = "not_an_assembly"            # an ERZ that isn't an assembly
 STATUS_REPEATED_INPUT = "repeated_input"              # same genome as an earlier input line
 STATUS_ACCESSION_NOT_FOUND = "accession_not_found"    # ENA's search doesn't find the genome
 STATUS_INVALID = "invalid_accession"                  # not a GCA, ERZ or WGS accession
+
+# The analysis_type of an ERZ that holds an assembly. Other ERZs hold other data, such
+# as BAM files (ERZ829730) or gene tables.
+ERZ_ASSEMBLY = "SEQUENCE_ASSEMBLY"
 
 # ENA assembly_type values that are not MAGs. These genomes get not_a_mag and are not
 # traced. Any other value, or none, counts as a MAG: a genome is left out only when ENA
@@ -105,7 +110,7 @@ ASSEMBLY_FIELDS = [
     "contamination_score", "assembly_type", "last_updated", "tax_id", "scientific_name",
 ]
 ANALYSIS_FIELDS = [
-    "analysis_accession", "study_accession", "center_name",
+    "analysis_accession", "analysis_type", "study_accession", "center_name",
     "sample_accession", "run_accession", "binning_software", "assembly_software",
     "completeness_score", "contamination_score", "assembly_type", "last_updated",
     "tax_id", "scientific_name",
@@ -124,10 +129,11 @@ WGS_FIELDS = [
 
 @dataclass
 class GenomeRecord:
-    """One genome, as one row of mags.tsv; the field names are the column names. Two
+    """One genome, as one row of mags.tsv; the field names are the column names. Three
     fields have no column: version is written as part of genome_accession
-    (GCA_937896655.1), and assembly_accession (the GCA of a WGS set, e.g. GCA_937896655
-    for CALBOS01) is only used to look the set up."""
+    (GCA_937896655.1), assembly_accession (the GCA of a WGS set, e.g. GCA_937896655 for
+    CALBOS01) is only used to look the set up, and analysis_type (only for ERZs) is
+    only used to set not_an_assembly."""
 
     genome_accession: str
     input_accession: str
@@ -142,6 +148,7 @@ class GenomeRecord:
     completeness_score_submitter: str = ""
     contamination_score_submitter: str = ""
     assembly_type: str = ""
+    analysis_type: str = ""
     assembly_accession: str = ""
     tax_id: str = ""
     scientific_name: str = ""
@@ -169,7 +176,8 @@ ENDPOINTS = {
 # ENA fields copied into GenomeRecord as they are, under the same name.
 _COPIED_FIELDS = [
     "version", "study_accession", "center_name", "last_updated", "assembly_software",
-    "binning_software", "assembly_type", "assembly_accession", "tax_id", "scientific_name",
+    "binning_software", "assembly_type", "analysis_type", "assembly_accession", "tax_id",
+    "scientific_name",
 ]
 # The quality scores get a new name, to show in mags.tsv that they are the submitter's own.
 _RENAMED_FIELDS = {
@@ -180,8 +188,8 @@ _RENAMED_FIELDS = {
 
 def _row_to_record(row: Row, acc_key: str) -> GenomeRecord:
     """Turn one row from the assembly, analysis or wgs_set endpoint into a GenomeRecord.
-    source_sample_status starts empty, and is set later to not_a_mag or to the result of
-    tracing."""
+    source_sample_status starts empty, and is set later to not_a_mag, not_an_assembly or
+    the result of tracing."""
     declared = [r.strip() for r in re.split(r"[;,]", row.get("run_accession", ""))
                 if r.strip()]
     return GenomeRecord(
@@ -205,7 +213,7 @@ def _version_key(value: Optional[str]) -> int:
         return -1
 
 
-def _fetch_genomes(client: EnaClient, accession_type: str,
+def fetch_genomes(client: EnaClient, accession_type: str,
                    accessions: Optional[List[str]] = None,
                    query: Optional[str] = None) -> Dict[str, GenomeRecord]:
     """Fetch genomes of one type (TYPE_GCA, TYPE_ERZ or TYPE_WGS) by accessions or query.
@@ -248,12 +256,12 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
         if not queries:
             continue
         if accession_type != TYPE_WGS:
-            found.update(_fetch_genomes(client, accession_type, accessions=queries))
+            found.update(fetch_genomes(client, accession_type, accessions=queries))
             continue
         # ENA rejects a WGS set with a 4-letter prefix (e.g. NVUE02000000) in an accession
         # list, with HTTP 400 for the whole request, but finds it with a query.
         for query in or_queries("accession", queries, client.batch_size):
-            found.update(_fetch_genomes(client, accession_type, query=query))
+            found.update(fetch_genomes(client, accession_type, query=query))
 
     # The wgs_set endpoint has no center, software or quality fields, so a WGS set is
     # replaced by the record of its GCA (its assembly_accession).
@@ -262,7 +270,7 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
                 if a.accession_type == TYPE_WGS and a.query in found
                 and found[a.query].assembly_accession.strip()}
     if wgs_gcas:
-        upgraded = _fetch_genomes(client, TYPE_GCA,
+        upgraded = fetch_genomes(client, TYPE_GCA,
                                   accessions=sorted(set(wgs_gcas.values())))
         for query, gca in wgs_gcas.items():
             if gca in upgraded:
@@ -283,16 +291,20 @@ def lookup_genomes(client: EnaClient, accessions: List[Accession]
         taken.add(record.genome_accession)
         records[accession.raw] = replace(record, input_accession=accession.raw)
 
-    _label_non_mags(records.values())
+    label_non_mags(records.values())
     return records
 
 
-def _label_non_mags(records: Iterable[GenomeRecord]) -> None:
-    """Set source_sample_status to not_a_mag for genomes whose assembly_type is in
+def label_non_mags(records: Iterable[GenomeRecord]) -> None:
+    """Set source_sample_status to not_an_assembly for an ERZ that doesn't hold an
+    assembly, and to not_a_mag for a genome whose assembly_type is in
     NON_MAG_ASSEMBLY_TYPES."""
     for record in records:
-        if (not record.source_sample_status
-                and (record.assembly_type or "").lower() in NON_MAG_ASSEMBLY_TYPES):
+        if record.source_sample_status:
+            continue
+        if record.analysis_type and record.analysis_type != ERZ_ASSEMBLY:
+            record.source_sample_status = STATUS_NOT_AN_ASSEMBLY
+        elif (record.assembly_type or "").lower() in NON_MAG_ASSEMBLY_TYPES:
             record.source_sample_status = STATUS_NOT_A_MAG
 
 

@@ -141,6 +141,8 @@ class FakeClient:
                            "center_name": "C_" + study}
                     if result == "assembly":
                         row["version"] = ver
+                    else:
+                        row["analysis_type"] = ANALYSIS_TYPES.get(acc, "SEQUENCE_ASSEMBLY")
                     rows.append(row)
             return rows
         if result == "wgs_set":
@@ -207,7 +209,8 @@ class TempDirTest(unittest.TestCase):
 
 class TestBothPhases(TempDirTest):
     """Twelve inputs, covering every source_sample_status and the phase 2 outcomes. The
-    clusters file has one id without a version (GCA_900000002)."""
+    clusters file has one id without a version (GCA_900000017), which must not match
+    GCA_900000017.1."""
 
     @classmethod
     def setUpClass(cls):
@@ -219,7 +222,8 @@ class TestBothPhases(TempDirTest):
             "GCA_900000009", "GCA_900000010", "GCF_000001405", "GCA_900000001.1"])
         clusters = os.path.join(cls.dir, "run_clusters.csv")
         write_lines(clusters, [
-            "genome_id,cluster", "GCA_900000001.1,c1", "GCA_900000002,c1",
+            "genome_id,cluster", "GCA_900000001.1,c1", "GCA_900000002.1,c1",
+            "GCA_900000017,c1",
             "GCA_900000011.1,c2", "GCA_900000012.1,c2",
             "GCA_900000015.1,c3", "ERZ9000013,c3"])
         cls.code, cls.screen = run_main(["--accessions", accessions,
@@ -284,9 +288,13 @@ class TestBothPhases(TempDirTest):
         self.assertEqual(self.by_input["GCA_900000001.1"]["genome_accession"],
                          "GCA_900000001.1")
 
-    def test_cluster_matched_without_a_version(self):
-        self.assertEqual(self.by_genome["GCA_900000002.1"]["gemsparcl_cluster"], "c1")
-        self.assertIn("matched without a version", self.screen)
+    def test_cluster_id_without_a_version_is_not_matched(self):
+        """GCA_900000017 could be another version than GCA_900000017.1, so its cluster
+        isn't used, and a warning counts it."""
+        self.assertEqual(self.by_genome["GCA_900000017.1"]["gemsparcl_cluster"], "")
+        self.assertIn("1 genome(s) are in", self.screen)
+        self.assertIn("only without a version (e.g. GCA_900000017 instead of "
+                      "GCA_900000017.1)", self.screen)
 
     def test_no_sequence_check_without_fasta_dir(self):
         self.assertEqual({r["sequence_check"] + r["sequence_md5"] for r in self.rows}, {""})
@@ -462,6 +470,8 @@ OWN_ASSEMBLIES = {
 }
 OWN_ANALYSES = {
     "ERZ9800047": ("", "PRJEB25", "SAMEA9800001", "", ""),       # a BAM file
+    "ERZ9800048": ("", "PRJEB26", "SAMEA9800001", MAG, ""),      # an ERZ MAG
+    "ERZ9800049": ("", "PRJEB27", "SAMEA9800001", "primary metagenome", ""),
 }
 
 
@@ -475,8 +485,10 @@ class TestMagSampleWithRuns(TempDirTest):
                                              filed under it. So are GCA_900000045, a
                                              primary metagenome (not_a_mag), GCA_900000046
                                              with no assembly_type (kept as a MAG, as
-                                             everywhere), and ERZ9800047, a BAM file (left
-                                             out: only GCAs are searched there)
+                                             everywhere), ERZ9800048, an ERZ MAG (kept,
+                                             although GCAs are filed there too),
+                                             ERZ9800049, a primary metagenome (not_a_mag),
+                                             and ERZ9800047, a BAM file (left out)
         SAMEA9810001   names SAMEA9800001    GCA_900000043 (PRJEB21)
         SAMEA9800002   has run ERR9800002    GCA_900000044 (PRJEB22); its derived_from
                        and names             isn't followed, like that of any sample with
@@ -526,12 +538,42 @@ class TestMagSampleWithRuns(TempDirTest):
                      "GCA_900000042.1": (group, "to_compare"),
                      "GCA_900000043.1": (group, "to_compare"),
                      "GCA_900000045.1": ("", "no_source_group"),
-                     "GCA_900000046.1": (group, "to_compare")})
+                     "GCA_900000046.1": (group, "to_compare"),
+                     "ERZ9800048": (group, "to_compare"),
+                     "ERZ9800049": ("", "no_source_group")})
+
+    def test_non_mags_filed_under_the_sample_are_labelled(self):
+        self.assertEqual(
+            [self.from_filed_under[g]["source_sample_status"]
+             for g in ("GCA_900000045.1", "ERZ9800049")], ["not_a_mag", "not_a_mag"])
 
     def test_derived_from_of_a_sample_with_runs_is_not_followed(self):
         row = self.with_link["GCA_900000044.1"]
         self.assertEqual(row["source_sample_status"], "traced")
         self.assertEqual(row["source_samples"], "SAMEA9800002")
+
+
+class TestInputThatIsNotAnAssembly(TempDirTest):
+    """An ERZ can be a BAM file (in ENA, e.g. ERZ829730) instead of an assembly. Given
+    as an input, it must get not_an_assembly and not be traced: otherwise it is compared
+    like a MAG, and its .bam file is listed for gemsparcl query. ERZ9000018 is a BAM file
+    under a sample that names the source sample SAMEA9000001."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        accessions = os.path.join(cls.dir, "acc.txt")
+        write_lines(accessions, ["ERZ9000018"])
+        _, cls.screen = run_main(["--accessions", accessions, "--outdir", cls.dir])
+        cls.row = read_tsv(os.path.join(cls.dir, "mags.tsv"))[0]
+
+    def test_status(self):
+        self.assertEqual((self.row["genome_accession"], self.row["source_sample_status"],
+                          self.row["source_samples"], self.row["duplicate_status"]),
+                         ("ERZ9000018", "not_an_assembly", "", "no_source_group"))
+
+    def test_summary(self):
+        self.assertRegex(self.screen, r"\n    not_an_assembly +1\n")
 
 
 # Samples, runs and genomes for TestRanges.
@@ -656,8 +698,7 @@ class TestWgsSets(TempDirTest):
         super().setUpClass()
         accessions = os.path.join(cls.dir, "acc.txt")
         write_lines(accessions, ["ABCD01", "ABCDEF01", "WXYZ01"])
-        _, cls.screen = run_main(["--accessions", accessions, "--outdir", cls.dir,
-                                         "--no-expand"])
+        _, cls.screen = run_main(["--accessions", accessions, "--outdir", cls.dir])
         rows = read_tsv(os.path.join(cls.dir, "mags.tsv"))
         cls.by_input = {r["input_accession"]: r for r in rows}
 
@@ -701,15 +742,16 @@ class TestIdenticalSequences(TempDirTest):
         os.makedirs(cls.fasta)
         # GCA_900000002's file has the same sequence as SAME, written differently:
         # gzipped, with other headers, contig order, line breaks and case. Its checksum
-        # must still match. GCA_900000003 is an input with no file in the folder, so it
-        # gets no_fasta_file.
+        # must still match. GCA_900000003's file has no version in its name, so it isn't
+        # used and GCA_900000003 gets no_fasta_file.
         cls.f1 = cls.write_fasta("GCA_900000001.1.fna", SAME)
-        cls.f2 = cls.write_fasta("GCA_900000002.fa.gz", ">y\nTTTT\n>x\nACGTA\nCGTAC\n")
+        cls.f2 = cls.write_fasta("GCA_900000002.1.fa.gz", ">y\nTTTT\n>x\nACGTA\nCGTAC\n")
         cls.write_fasta("GCA_900000011.1.fasta", SAME)
         cls.write_fasta("GCA_900000006.1.fa", SAME)
         cls.f12 = cls.write_fasta("GCA_900000012.1.fna", ">a\nACGTACGTAA\n>b\nTTTT\n")
         cls.write_fasta("GCA_900000004.2.fna", ">a\nACGT\n")        # another version
-        cls.write_fasta("GCA_900000005.fna", "")                      # empty
+        cls.write_fasta("GCA_900000005.1.fna", "")                    # empty
+        cls.write_fasta("GCA_900000003.fna", SAME)                    # no version
         cls.write_fasta("GCA_900000007.29.fna", ">a\nGGGGCCCC\n")    # MAG with no sample
         cls.write_fasta("notes.txt", "not a FASTA file")              # ignored
 
@@ -742,11 +784,11 @@ class TestIdenticalSequences(TempDirTest):
                             checksums.sequence_checksum(self.f12))
 
     def test_file_names(self):
-        self.assertEqual(checksums._accession_of_file("GCA_900000001.1.fna.gz"),
+        self.assertEqual(checksums.accession_of_file("GCA_900000001.1.fna.gz"),
                          ("GCA_900000001", "1"))
-        self.assertEqual(checksums._accession_of_file("ERZ9000013.fasta"),
+        self.assertEqual(checksums.accession_of_file("ERZ9000013.fasta"),
                          ("ERZ9000013", ""))
-        self.assertIsNone(checksums._accession_of_file("notes.txt"))
+        self.assertIsNone(checksums.accession_of_file("notes.txt"))
 
     def test_sequence_check(self):
         self.assertEqual({a: self.column(a, "sequence_check") for a in self.by_input}, {
@@ -809,8 +851,25 @@ class TestIdenticalSequences(TempDirTest):
                 self.assertRegex(self.screen, pattern)
 
     def test_warnings(self):
-        self.assertIn("GCA_900000004.2.fna", self.screen)               # another version
-        self.assertIn("GCA_900000005.fna holds no sequence", self.screen)
+        # GCA_900000003.fna (no version) and GCA_900000004.2.fna (another version)
+        self.assertIn("2 FASTA file(s)", self.screen)
+        self.assertIn("GCA_900000005.1.fna holds no sequence", self.screen)
+
+    def test_file_name_must_carry_the_current_version(self):
+        """Only a file named with ENA's current version is used: a name without a
+        version could hold an older version of the genome. An ERZ has no version."""
+        gca = input_genomes.GenomeRecord("GCA_900000021", "GCA_900000021", "", version="2")
+        erz = input_genomes.GenomeRecord("ERZ9000021", "ERZ9000021", "")
+        folder = os.path.join(self.dir, "versions")
+        os.makedirs(folder)
+        for name in ("GCA_900000021.fna", "GCA_900000021.1.fna", "GCA_900000021.2.fna",
+                     "ERZ9000021.fa"):
+            write_lines(os.path.join(folder, name), [">a", "ACGT"])
+        found, not_used = checksums.find_fasta_files(folder, [gca, erz])
+        self.assertEqual([(r.genome_accession, os.path.basename(p)) for r, p in found],
+                         [("GCA_900000021", "GCA_900000021.2.fna"),
+                          ("ERZ9000021", "ERZ9000021.fa")])
+        self.assertEqual(sorted(not_used), ["GCA_900000021.1.fna", "GCA_900000021.fna"])
 
     def test_missing_folder_stops_the_run(self):
         code, _ = run_main(["--accessions", self.accessions, "--fasta-dir",

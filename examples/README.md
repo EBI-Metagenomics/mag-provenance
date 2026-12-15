@@ -24,8 +24,8 @@ python3 mag_source_duplicates.py --accessions examples/accessions.txt \
     --cache-dir examples/ena_cache --outdir example_results
 ```
 
-Most ENA searches are answered from `ena_cache/`. The three that find nothing are sent
-to ENA, because empty answers are not saved. Then compare with the expected output:
+Most ENA searches are answered from `ena_cache/`. The searches that find nothing are
+sent to ENA, because empty answers are not saved. Then compare with the expected output:
 
 ```bash
 for f in mags.tsv duplicates.tsv organism_check_candidates.tsv identical_sequences.tsv; do
@@ -39,10 +39,12 @@ searches that aren't in `ena_cache/` with an empty table.
 ## What the run finds
 
 All three inputs trace back to the source sample SAMEA2620995. The reverse lookup finds
-62 more genomes built from it, so all 65 are in one source group, deposited by 6
-studies. One of them, GCA_001370815, is filed under SAMEA2620995 itself: it is Tara's
+68 more genomes built from it. 62 of them count as MAGs, so 65 genomes are in one source
+group, deposited by 6 studies. One of them, GCA_001370815, is filed under SAMEA2620995 itself: it is Tara's
 238 Mb assembly of the whole sample, but has no `assembly_type` in ENA, so it is kept as
-a MAG (see Limits in the main README).
+a MAG (see Limits in the main README). Six ERZ assemblies of the whole sample are also
+filed under SAMEA2620995. ENA labels them `primary metagenome`, so they are listed in
+`mags.tsv` as `not_a_mag` and not traced.
 
 **GCA_913046085 and GCA_963996955 are duplicates of each other** (`duplicates.tsv`,
 `dup_2d97aef30bc1`). Both list the run ERR598947 of SAMEA2620995, and gemsparcl puts
