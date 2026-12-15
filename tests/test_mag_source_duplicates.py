@@ -576,6 +576,91 @@ class TestInputThatIsNotAnAssembly(TempDirTest):
         self.assertRegex(self.screen, r"\n    not_an_assembly +1\n")
 
 
+# Samples, runs and genomes for TestBins. Each bin has its own sample, and a MAG made
+# from a bin names the bin's sample in derived_from.
+BIN = "binned metagenome"
+BIN_SAMPLES = {
+    "SAMEA9700001": ("ERS9700001", ""),                           # the source sample
+    "SAMEA9710001": ("ERS9710001", "SAMEA9700001:derived_from"),  # bin sample
+    "SAMEA9720001": ("ERS9720001", "ERS9710001:derived_from"),    # MAG sample of that bin
+    "SAMEA9710002": ("ERS9710002", "SAMEA9700001:derived_from"),  # bin sample, no MAG
+    "SAMEA9710003": ("ERS9710003", "SAMEA9700001:derived_from"),  # bin sample (PRJEB31)
+    "SAMEA9720003": ("ERS9720003", "SAMEA9710003:derived_from"),  # MAG of that bin, PRJEB32
+    "SAMEA9720004": ("ERS9720004", "SAMEA9700001:derived_from"),  # an unrelated MAG
+    "SAMEA9710004": ("ERS9710004", "SAMEA9700001:derived_from"),  # bin sample
+    "SAMEA9720005": ("ERS9720005",                                # MAG of that bin,
+                                                                  # partly traced
+                     "ERS9710004:derived_from;missing:derived_from"),
+}
+BIN_RUNS = [("ERR9700001", "SAMEA9700001", "ERS9700001")]
+BIN_ASSEMBLIES = {
+    "GCA_900000071": ("1", "PRJEB30", "SAMEA9720001", MAG, ""),
+    "GCA_900000073": ("1", "PRJEB32", "SAMEA9720003", MAG, ""),
+    "GCA_900000074": ("1", "PRJEB33", "SAMEA9720004", MAG, ""),
+    "GCA_900000075": ("1", "PRJEB34", "SAMEA9720005", MAG, ""),
+}
+BIN_ANALYSES = {
+    "ERZ9700001": ("", "PRJEB30", "SAMEA9710001", BIN, ""),
+    "ERZ9700002": ("", "PRJEB30", "SAMEA9710002", BIN, ""),
+    "ERZ9700003": ("", "PRJEB31", "SAMEA9710003", BIN, ""),
+    "ERZ9700004": ("", "PRJEB34", "SAMEA9710004", BIN, ""),
+}
+
+
+class TestBins(TempDirTest):
+    """A study may submit a genome twice: first as a bin, then as a MAG made from it.
+    The script must find the MAG, and compare the genome only once, as the MAG.
+
+        SAMEA9700001 has the run; each indented sample names the sample above it:
+          SAMEA9710001  bin ERZ9700001 (PRJEB30)              bin_of_mag
+            SAMEA9720001  MAG GCA_900000071 (PRJEB30)         to_compare
+          SAMEA9710002  bin ERZ9700002 (PRJEB30), no MAG      to_compare
+          SAMEA9710003  bin ERZ9700003 (PRJEB31)              to_compare
+            SAMEA9720003  MAG GCA_900000073 (PRJEB32)         to_compare
+          SAMEA9710004  bin ERZ9700004 (PRJEB34)              to_compare
+            SAMEA9720005  MAG GCA_900000075 (PRJEB34), also   no_source_group
+                          names "missing", so partly_traced
+          SAMEA9720004  MAG GCA_900000074 (PRJEB33)           to_compare
+
+    The script is run from three inputs (GCA_900000074, ERZ9700001, GCA_900000071), and
+    each run must give the same statuses.
+    """
+
+    @classmethod
+    def run_from(cls, genome):
+        outdir = os.path.join(cls.dir, genome)
+        os.mkdir(outdir)
+        accessions = os.path.join(outdir, "acc.txt")
+        write_lines(accessions, [genome])
+        this = sys.modules[__name__]
+        with mock.patch.dict(SAMPLES, BIN_SAMPLES), \
+                mock.patch.dict(ASSEMBLIES, BIN_ASSEMBLIES), \
+                mock.patch.dict(ANALYSES, BIN_ANALYSES), \
+                mock.patch.object(this, "RUNS", RUNS + BIN_RUNS):
+            _, screen = run_main(["--accessions", accessions, "--outdir", outdir])
+        rows = read_tsv(os.path.join(outdir, "mags.tsv"))
+        return {r["genome_accession"]: r["duplicate_status"] for r in rows}, screen
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.runs = {genome: cls.run_from(genome)
+                    for genome in ("GCA_900000074", "ERZ9700001", "GCA_900000071")}
+
+    def test_bin_of_a_mag_is_set_aside(self):
+        expected = {"GCA_900000071.1": "to_compare", "ERZ9700001": "bin_of_mag",
+                    "ERZ9700002": "to_compare", "ERZ9700003": "to_compare",
+                    "GCA_900000073.1": "to_compare", "GCA_900000074.1": "to_compare",
+                    "ERZ9700004": "to_compare", "GCA_900000075.1": "no_source_group"}
+        for genome, (statuses, _) in self.runs.items():
+            with self.subTest(input=genome):
+                self.assertEqual(statuses, expected)
+
+    def test_summary(self):
+        _, screen = self.runs["ERZ9700001"]
+        self.assertRegex(screen, r"\n    bin_of_mag +1 +0\n")
+
+
 # Samples, runs and genomes for TestRanges.
 RANGE_SAMPLES = {
     "SAMEA9400001": ("ERS9400001", ""),

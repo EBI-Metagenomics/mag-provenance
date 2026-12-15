@@ -187,14 +187,21 @@ Genomes with exactly the same source samples form a **source group**.
 **Step 2, continued: the reverse lookup.** Genomes that other studies built from the same
 source samples are usually not in the input list. So the script searches ENA for every sample
 whose `derived_from` names a source sample, by any of its accessions: SAMEA2620995, its
-ERS accession ERS490230, or one of its runs. A sample found this way that has no MAG,
-such as a bin, is searched from in the same way, up to 10 steps. The script also
+ERS accession ERS490230, or one of its runs. Every sample found this way is searched
+from in the same way, up to 10 steps, because a MAG can name a bin sample instead of the
+source sample. The script also
 searches for genomes filed directly under a source sample, such as the MAGs of PRJEB31848
 under SAMEA5534342. In both searches, an ERZ is kept only if it holds an assembly
 (`analysis_type` `SEQUENCE_ASSEMBLY`), not a BAM file or a gene table.
 Every genome found is traced like the input genomes, and joins a source group only if it
 has exactly the same source samples. Genomes found that aren't MAGs, by their ENA
 assembly type, are listed as `not_a_mag` and not traced.
+
+**Bins.** ENA asks for each bin (`binned metagenome`, always an ERZ) to have a bin sample
+of its own. When a study submits a bin again as a MAG, the MAG's sample names the bin
+sample in `derived_from`: for example, the MAG GCA_902754865 and the bin ERZ1063191
+(PRJEB31266), which have the same sequences. Such a bin gets `bin_of_mag` and is not
+compared; only its MAG is. Every other bin is compared like a MAG.
 
 At the end of phase 1, every genome in a source group used by 2 or more studies has
 `duplicate_status` `to_compare`.
@@ -378,6 +385,11 @@ how many were left out.
   Under a MAG sample, the reverse lookup reports only the GCA. Under a source sample, it
   reports both, because a GCA there may be another study's genome. The two rows are from
   the same study, so they are never reported as duplicates of each other.
+- **A bin filed under the sample with the runs can't be linked to a MAG.** ENA asks for a
+  bin sample for each bin, but some studies file their bins under the sample with the runs
+  (for example, ERZ1391962 under SAMEA6809636). No MAG can name such a bin in
+  `derived_from`, so the bin is compared like any MAG, even if the same study also
+  submitted it as a MAG.
 - **Run phase 1 again after updating the script.** Phase 2 reads the `mags.tsv` that
   phase 1 wrote. If that file comes from an older version of the script with other
   columns, phase 2 stops with an error. If the columns are the same but a status was

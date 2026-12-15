@@ -19,11 +19,11 @@ from .input_genomes import (Accession, GenomeRecord,
 from .checksums import (IDENTICAL_FILE, IdenticalSets, SEQ_DUPLICATE, SEQ_DUPLICATE_KEPT,
                         SEQ_NO_FASTA_FILE, SEQ_UNIQUE, choose_kept_copies,
                         find_identical_sequences, write_identical_sequences_tsv)
-from .trace import (DUP_DUPLICATE, DUP_DUPLICATE_SEQUENCE, DUP_NOT_DUPLICATE,
-                    DUP_NO_CLUSTER, DUP_NO_SOURCE_GROUP, DUP_OTHER_STUDY_NO_CLUSTER,
-                    DUP_SINGLE_STUDY, DUP_TO_COMPARE, StudiesByGroup, TraceResult,
-                    multi_study,
-                    build_source_groups, find_other_genomes, source_search_keys,
+from .trace import (DUP_BIN_OF_MAG, DUP_DUPLICATE, DUP_DUPLICATE_SEQUENCE,
+                    DUP_NOT_DUPLICATE, DUP_NO_CLUSTER, DUP_NO_SOURCE_GROUP,
+                    DUP_OTHER_STUDY_NO_CLUSTER, DUP_SINGLE_STUDY, DUP_TO_COMPARE,
+                    StudiesByGroup, TraceResult, multi_study, build_source_groups,
+                    find_other_genomes, label_bins_of_mags, source_search_keys,
                     studies_by_group, trace_source_samples)
 from .duplicates import (CANDIDATES_FILE, CANDIDATE_COLUMNS, assign_duplicates,
                          attach_clusters, build_organism_check_candidates,
@@ -166,7 +166,7 @@ def log_phase1_summary(records: List[GenomeRecord], studies_by_group_id: Studies
              "%s answered from the cache" % number(client.cache_hits))
     _log_status_table("duplicate_status after phase 1", records,
                       (DUP_TO_COMPARE, DUP_SINGLE_STUDY, DUP_DUPLICATE_SEQUENCE,
-                       DUP_NO_SOURCE_GROUP))
+                       DUP_BIN_OF_MAG, DUP_NO_SOURCE_GROUP))
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +199,8 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
                  ) -> Tuple[List[GenomeRecord], StudiesByGroup, Optional[IdenticalSets]]:
     """Phase 1: look up the input genomes in ENA, compare their sequences (with
     fasta_dir), trace them to their source samples, find the other genomes built from
-    those samples and trace them too, then build the source groups (see more in README).
+    those samples and trace them too, set aside bins that the same study also submitted
+    as a MAG, then build the source groups (see more in README).
     Returns the records, {source_group_id: studies}, and the sets of identical genomes
     (None without fasta_dir)."""
     records = lookup_genomes(client, accessions)
@@ -220,6 +221,7 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
         choose_kept_copies(identical)
 
     all_records = list(inputs)
+    traces = dict(sources)
     if sources:
         known = {r.mag_sample for r in inputs if r.mag_sample}
         found = find_other_genomes(client, source_search_keys(sources.values()), known,
@@ -230,7 +232,9 @@ def run_pipeline(client: EnaClient, accessions: List[Accession],
         for record in to_trace:
             _apply_trace(record, extra_sources.get(record.mag_sample))
         all_records.extend(found)
+        traces.update(extra_sources)
 
+    label_bins_of_mags(all_records, traces)
     return all_records, build_source_groups(all_records), identical
 
 

@@ -65,7 +65,8 @@ Added by the script:
 
 ### `duplicate_status`
 
-Phase 1 sets `to_compare`, `single_study`, `duplicate_sequence` or `no_source_group`.
+Phase 1 sets `to_compare`, `single_study`, `duplicate_sequence`, `bin_of_mag` or
+`no_source_group`.
 Phase 2 replaces every `to_compare` with one of its four values; the other phase 1 values
 stay.
 
@@ -78,6 +79,7 @@ stay.
 | `to_compare` | phase 1 | its source group is used by 2 or more studies, so phase 2 compares it |
 | `single_study` | phase 1 | all genomes in its source group are from one study, so it can't be a duplicate |
 | `duplicate_sequence` | phase 1 | another input genome has the same sequence and was kept for the comparisons (`sequence_check` `duplicate_kept`), so this copy isn't compared |
+| `bin_of_mag` | phase 1 | a bin that the same study also submitted as a MAG (the MAG's sample names the bin's sample in `derived_from`), so only the MAG is compared; the bin gets no source group |
 | `no_source_group` | phase 1 | its `source_sample_status` isn't `traced`, so it can't be compared |
 
 ### `sequence_check`

@@ -90,6 +90,9 @@ STATUS_INVALID = "invalid_accession"                  # not a GCA, ERZ or WGS ac
 # as BAM files (ERZ829730) or gene tables.
 ERZ_ASSEMBLY = "SEQUENCE_ASSEMBLY"
 
+# The assembly_type of a bin. A bin is always an ERZ.
+BINNED_METAGENOME = "binned metagenome"
+
 # ENA assembly_type values that are not MAGs. These genomes get not_a_mag and are not
 # traced. Any other value, or none, counts as a MAG: a genome is left out only when ENA
 # says it isn't one.

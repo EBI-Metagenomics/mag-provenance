@@ -6,8 +6,8 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from .common import LOG, dedupe
 from .ena_portal_client import (EnaClient, RE_BIOSAMPLE, RE_RANGE, RE_RUN, RE_SECONDARY,
                                 Row, or_queries)
-from .input_genomes import (ERZ_ASSEMBLY, GenomeRecord, STATUS_MAG_SAMPLE_NOT_FOUND,
-                            STATUS_NOT_A_MAG,
+from .input_genomes import (BINNED_METAGENOME, ERZ_ASSEMBLY, GenomeRecord,
+                            STATUS_MAG_SAMPLE_NOT_FOUND, STATUS_NOT_A_MAG,
                             STATUS_NO_DERIVED_FROM, STATUS_PARTLY_TRACED,
                             STATUS_SOURCE_NOT_FOUND, STATUS_TRACED,
                             STATUS_TRACE_TOO_LONG, TYPE_ERZ, TYPE_GCA,
@@ -127,14 +127,21 @@ MAX_TRACE_STEPS = 10
 
 @dataclass
 class TraceResult:
-    """What tracing found for one MAG sample, e.g. SAMEA112717052: source_samples
-    ["SAMEA3504092"], runs ["ERR982800"], status "traced". search_keys holds every
-    accession of the source samples and any range written in derived_from. search_keys
-    and runs are used by the reverse lookup."""
+    """What tracing found for one MAG sample:
+
+        source_samples  the samples with runs it traces back to
+        runs            the runs of the source samples
+        search_keys     every accession of the source samples, and any range in
+                        derived_from (used with runs by the reverse lookup)
+        first_samples   the samples without runs that the MAG sample's derived_from
+                        names, such as a bin sample (used to find bins with a MAG)
+        status          traced, partly_traced, or why the trace failed
+    """
 
     source_samples: List[str] = field(default_factory=list)
     search_keys: Set[str] = field(default_factory=set)
     runs: List[str] = field(default_factory=list)
+    first_samples: List[str] = field(default_factory=list)
     status: str = ""
 
 
@@ -328,6 +335,8 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
                     trace.saw_missing_parent = True
                     continue
                 trace.visited.update(form for form in _both_forms(row) if form)
+                if depth == 1:
+                    trace.result.first_samples.append(_canonical_sample(row))
                 links = parse_related_field(row.get("related_sample_accession"))
                 for parent in links:
                     trace.enqueue(parent)
@@ -357,11 +366,10 @@ def trace_source_samples(client: EnaClient, mag_samples: Iterable[str]
 # ---------------------------------------------------------------------------
 #
 # Find every genome built from the source samples, in two ways:
-# - samples whose derived_from names a source sample. ENA matches only the exact text,
-#   so every accession of it is searched (SAMEA2622837, ERS492926, or a run such as
-#   ERR599156), and a range as written. A sample found with no MAG (e.g. a bin) is
-#   searched from in the next step, because MAGs can name the bin instead.
-# - genomes filed directly under a source sample (e.g. PRJEB31848's under SAMEA5534342).
+# - samples whose derived_from names a source sample, by any of the source sample's
+#   accessions or runs (ENA matches only the exact text). The search is repeated from
+#   each sample found, to reach MAGs made from a bin.
+# - genomes filed directly under a source sample.
 
 def source_search_keys(trace_results: Iterable[TraceResult]) -> List[str]:
     """The accessions and runs of all source samples found, for the reverse lookup. This
@@ -402,7 +410,8 @@ def find_other_genomes(client: EnaClient, keys: List[str], known_samples: Iterab
                        known_genomes: Iterable[str] = ()) -> List[GenomeRecord]:
     """The reverse lookup: search ENA for genomes built from the source samples. keys
     are the source samples' accessions and runs. The input genomes (known_genomes) are
-    not returned, and the search skips their samples (known_samples)."""
+    not returned. The input genomes' samples (known_samples) are searched below, but the
+    genomes under them aren't looked up."""
     # Genomes filed directly under a source sample: GCAs, and ERZs that hold an assembly
     # (analysis_type SEQUENCE_ASSEMBLY). An ERZ is kept even when a GCA is filed there too:
     # a source sample can hold genomes from several studies, so the GCA may be another
@@ -417,7 +426,8 @@ def find_other_genomes(client: EnaClient, keys: List[str], known_samples: Iterab
                            if g.genome_accession not in known)
     label_non_mags(genomes)
 
-    seen = set(known_samples) | set(source_samples)
+    known_samples = set(known_samples)
+    seen = set(source_samples)
     for depth in range(1, MAX_TRACE_STEPS + 1):
         if not keys:
             break
@@ -427,25 +437,24 @@ def find_other_genomes(client: EnaClient, keys: List[str], known_samples: Iterab
         LOG.debug("reverse lookup, step %s: %s accession(s) searched, %s new "
                   "sample(s) found", depth, len(keys), len(found))
         seen.update(found)
-        step_genomes, without_mag = find_genomes_of_samples(client, list(found))
-        genomes.extend(step_genomes)
-        keys = sorted(accession for sample in without_mag for accession in found[sample])
+        genomes.extend(find_genomes_of_samples(
+            client, [sample for sample in found if sample not in known_samples]))
+        keys = sorted(accession for accessions in found.values()
+                      for accession in accessions)
     return genomes
 
 
-def find_genomes_of_samples(client: EnaClient, samples: List[str]
-                            ) -> Tuple[List[GenomeRecord], List[str]]:
+def find_genomes_of_samples(client: EnaClient, samples: List[str]) -> List[GenomeRecord]:
     """Find the genomes of samples found by find_samples_derived_from(). Both the
     assembly (GCA) and analysis (ERZ) endpoints are searched, because another study's
-    genome can be either. Returns the genomes (non-MAGs included, as not_a_mag) and the
-    samples with no MAG."""
+    genome can be either. Returns the genomes, non-MAGs included (as not_a_mag)."""
     by_sample = {}
     for query in or_queries("sample_accession", samples, client.batch_size):
         for accession_type, type_query in _genome_searches(query):
             for record in fetch_genomes(client, accession_type, query=type_query).values():
                 by_sample.setdefault(record.mag_sample, []).append(record)
 
-    genomes, without_mag = [], []
+    genomes = []
     for sample in samples:
         records = by_sample.get(sample, [])
         label_non_mags(records)
@@ -456,9 +465,7 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
         gcas = [r for r in mags if r.genome_accession.startswith("GCA_")]
         genomes.extend(gcas or mags)
         genomes.extend(r for r in records if r.source_sample_status == STATUS_NOT_A_MAG)
-        if not mags:
-            without_mag.append(sample)
-    return genomes, without_mag
+    return genomes
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +481,8 @@ def find_genomes_of_samples(client: EnaClient, samples: List[str]
 DUP_TO_COMPARE = "to_compare"                          # group used by 2 or more studies
 DUP_SINGLE_STUDY = "single_study"                      # group used by one study
 DUP_DUPLICATE_SEQUENCE = "duplicate_sequence"          # same sequence as the kept copy
+DUP_BIN_OF_MAG = "bin_of_mag"                          # the same study also submitted
+                                                       # this bin as a MAG
 DUP_NO_SOURCE_GROUP = "no_source_group"                # not traced, so no source group
 # Set in phase 2, which replaces every to_compare:
 DUP_DUPLICATE = "duplicate"                            # same cluster as a genome from
@@ -504,13 +513,16 @@ StudiesByGroup = Dict[str, Set[str]]
 
 
 def build_source_groups(records: List[GenomeRecord]) -> StudiesByGroup:
-    """Give every traced genome its source group id, and every genome its phase 1
-    duplicate_status. Identical copies (sequence_check duplicate) get no group, so they
-    are not compared again. Returns {source_group_id: set of study accessions}."""
+    """Assign every traced genome a source group id, and every genome a phase 1
+    duplicate_status. Identical copies (sequence_check duplicate) and bins set aside by
+    label_bins_of_mags() get no group, so they are not compared. Returns
+    {source_group_id: set of study accessions}."""
     for record in records:
         if record.sequence_check == SEQ_DUPLICATE:
             record.source_group_id = ""
             record.duplicate_status = DUP_DUPLICATE_SEQUENCE
+        elif record.duplicate_status == DUP_BIN_OF_MAG:
+            record.source_group_id = ""
         elif record.source_sample_status == STATUS_TRACED and record.source_samples:
             record.source_group_id = fingerprint(record.source_samples)
         else:
@@ -523,6 +535,30 @@ def build_source_groups(records: List[GenomeRecord]) -> StudiesByGroup:
             multi = multi_study(studies_by_group_id, record.source_group_id)
             record.duplicate_status = DUP_TO_COMPARE if multi else DUP_SINGLE_STUDY
     return studies_by_group_id
+
+
+def label_bins_of_mags(records: Iterable[GenomeRecord],
+                       traces: Dict[str, TraceResult]) -> None:
+    """Mark a bin as bin_of_mag when the same study also submitted it as a MAG, so the
+    genome is compared once, as the MAG. The MAG's sample names the bin's sample in
+    derived_from. Only traced MAGs count, because a MAG that isn't traced is not
+    compared."""
+    records = list(records)
+    made_from = {}  # bin sample -> the studies of the MAGs made from it
+    for record in records:
+        if _is_bin(record) or record.source_sample_status != STATUS_TRACED:
+            continue
+        trace_result = traces.get(record.mag_sample)
+        for sample in (trace_result.first_samples if trace_result else ()):
+            made_from.setdefault(sample, set()).add(record.study_accession)
+    for record in records:
+        studies = made_from.get(record.mag_sample, ())
+        if _is_bin(record) and record.study_accession in studies:
+            record.duplicate_status = DUP_BIN_OF_MAG
+
+
+def _is_bin(record: GenomeRecord) -> bool:
+    return (record.assembly_type or "").lower() == BINNED_METAGENOME
 
 
 def studies_by_group(records: Iterable[GenomeRecord]) -> StudiesByGroup:
