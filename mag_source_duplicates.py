@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Run mag-provenance: python3 mag_source_duplicates.py --help
 
-The code is in src/mag_provenance/. This file only starts it, so the command stays the
-same.
+The code is in src/mag_provenance/; this file only starts it.
 """
 
 import os
